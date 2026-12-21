@@ -19,12 +19,12 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::auth::{DeviceRegistry, Pairing, bearer_token, is_local};
+use crate::proxy::ProxyMap;
 
 pub struct AppState {
     pub pairing: Pairing,
     pub client: reqwest::Client,
-    pub saambha_url: String,
-    pub igbot_url: String,
+    pub proxies: ProxyMap,
 }
 
 #[derive(Deserialize)]
@@ -100,9 +100,11 @@ async fn main() -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| dir.join("key.pem"));
     let devices = dir.join("devices.json");
+    let services_file = std::env::var_os("PC_REMOTE_SERVICES_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.join("services.json"));
 
-    let saambha_url = std::env::var("SAAMBHA_URL").unwrap_or_else(|_| "https://127.0.0.1:8765".into());
-    let igbot_url = std::env::var("IGBOT_URL").unwrap_or_else(|_| "http://127.0.0.1:5000".into());
+    let proxies = proxy::load_map(&services_file)?;
 
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
@@ -112,14 +114,14 @@ async fn main() -> Result<(), String> {
     let state = Arc::new(AppState {
         pairing: Pairing::new(DeviceRegistry::new(devices)),
         client,
-        saambha_url,
-        igbot_url,
+        proxies,
     });
 
     let authed = Router::new()
         .route("/mouse", get(touchpad::touchpad))
-        .route("/saambha/{*path}", any(proxy::to_saambha))
-        .route("/igbot/{*path}", any(proxy::to_igbot))
+        .route("/services", get(proxy::list_services))
+        .route("/proxy/{service}", any(proxy::forward_root))
+        .route("/proxy/{service}/{*path}", any(proxy::forward_path))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let app = Router::new()
