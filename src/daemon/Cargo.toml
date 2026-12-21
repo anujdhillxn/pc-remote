@@ -1,0 +1,19 @@
+[package]
+name = "pc-remote"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight LAN daemon for controlling your Linux PC from phone and watch"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+libc = "0.2"
+log = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,11 @@
+[Unit]
+Description=pc-remote LAN daemon for phone and watch desktop control
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/pc-remote
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
