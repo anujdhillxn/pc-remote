@@ -120,7 +120,7 @@ class Saambha(
 
     private fun command(lease: LocalNetwork.Lease, url: String, text: String, speakOnDesktop: Boolean) =
         http.request(
-            lease.network, "POST", "$url/command",
+            lease.network, "POST", "$url/proxy/saambha/command",
             body = JSONObject().put("text", text).put("speak", if (speakOnDesktop) "desktop" else "none"),
             token = store.token,
             connectTimeoutMs = settings.connectTimeoutMs,

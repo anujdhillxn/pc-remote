@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Saambha"
-include(":core", ":wear", ":mobile")
+rootProject.name = "pc-remote"
+include(":core", ":wear", ":mobile", ":igbot")

@@ -16,7 +16,7 @@ class ServerFinderTest {
     private fun serverAt(host: String, name: String = "desktop") {
         openPorts += host
         val previous = http.handler
-        http.handler = { if (it.url == "https://$host:8765/discover") response(200, "service" to "saambha", "name" to name) else previous(it) }
+        http.handler = { if (it.url == "https://$host:8765/discover") response(200, "service" to "pc-remote", "name" to name) else previous(it) }
     }
 
     @Test
@@ -51,7 +51,7 @@ class ServerFinderTest {
     @Test
     fun `nameless server is named by its address`() {
         openPorts += "192.168.0.14"
-        http.handler = { response(200, "service" to "saambha") }
+        http.handler = { response(200, "service" to "pc-remote") }
 
         assertEquals("192.168.0.14", finder.probe(null, "192.168.0.14")?.name)
     }

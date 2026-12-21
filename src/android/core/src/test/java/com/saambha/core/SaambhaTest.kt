@@ -20,7 +20,7 @@ class SaambhaTest {
             path == "/pair" -> response(200, "token" to "new-token", "name" to "anuj-popos").also { validTokens += "new-token" }
             req.token !in validTokens -> response(401, "detail" to "Not paired")
             path == "/status" -> response(200, "ok" to true)
-            path == "/command" -> response(200, "text" to "You said: ${req.body!!.getString("text")}")
+            path == "/proxy/saambha/command" -> response(200, "text" to "You said: ${req.body!!.getString("text")}")
             else -> response(404)
         }
     }
@@ -137,7 +137,7 @@ class SaambhaTest {
         assertEquals("You said: what time is it", saambha.ask("what time is it", speakOnDesktop = false))
 
         val command = http.requests.last()
-        assertEquals("POST https://192.168.0.14:8765/command", "${command.method} ${command.url}")
+        assertEquals("POST https://192.168.0.14:8765/proxy/saambha/command", "${command.method} ${command.url}")
         assertEquals("none", command.body!!.getString("speak"))
         assertEquals("old-token", command.token)
     }

@@ -2,7 +2,7 @@ package com.saambha.core
 
 /** Every tunable value for finding and talking to the saambha server, in one place. */
 data class Settings(
-    val port: Int = 8765,
+    val port: Int = 8770,
     val scanThreads: Int = 48,
     val portTimeoutMs: Int = 400,
     val wifiTimeoutSeconds: Long = 8,
