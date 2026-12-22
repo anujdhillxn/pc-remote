@@ -25,7 +25,9 @@ android {
 }
 
 val copyCa by tasks.registering(Copy::class) {
-    from(rootProject.file("../desktop/ca.pem")) { rename { "saambha_ca.pem" } }
+    val caPath = System.getenv("PC_REMOTE_CA_FILE")
+        ?: "${System.getProperty("user.home")}/.local/share/pc-remote/ca.pem"
+    from(file(caPath)) { rename { "saambha_ca.pem" } }
     into(layout.buildDirectory.dir("generated/ca-res/raw"))
 }
 tasks.named("preBuild") { dependsOn(copyCa) }
