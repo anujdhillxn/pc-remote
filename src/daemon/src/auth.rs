@@ -124,28 +124,24 @@ impl DeviceRegistry {
     }
 }
 
-/// Prompts the desktop user with a `notify-send` notification offering Allow / Deny buttons.
-/// Killing the future (e.g. client disconnect) kills `notify-send` and closes the prompt.
+/// Prompts the desktop user with a `zenity` Allow / Deny dialog.
+/// Killing the future (e.g. client disconnect) kills `zenity` and closes the dialog.
 pub fn notify_send_prompt(timeout: Duration) -> Ask {
     Box::new(move |ip, name| {
         Box::pin(async move {
-            let child = Command::new("notify-send")
+            let secs = timeout.as_secs().max(1).to_string();
+            let child = Command::new("zenity")
                 .args([
-                    "--app-name=pc-remote",
-                    &format!("--expire-time={}", timeout.as_millis()),
-                    "--action=allow=Allow",
-                    "--action=deny=Deny",
-                    "pc-remote",
-                    &format!("{name} ({ip}) wants to connect"),
+                    "--question",
+                    "--title=pc-remote",
+                    &format!("--text={name} ({ip}) wants to connect"),
+                    "--ok-label=Allow",
+                    "--cancel-label=Deny",
+                    &format!("--timeout={secs}"),
                 ])
                 .kill_on_drop(true)
-                .output();
-            match tokio::time::timeout(timeout, child).await {
-                Ok(Ok(out)) if out.status.success() => {
-                    String::from_utf8_lossy(&out.stdout).trim() == "allow"
-                }
-                _ => false,
-            }
+                .status();
+            matches!(tokio::time::timeout(timeout + Duration::from_secs(2), child).await, Ok(Ok(s)) if s.success())
         })
     })
 }

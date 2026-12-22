@@ -239,16 +239,23 @@ class Api(private val context: Context, val base: String) {
         val prefix = maxOf(local.prefixLength, 24)
         val start = ip and ((0xffffffffL shl (32 - prefix)) and 0xffffffffL)
         val size = 1L shl (32 - prefix)
-        val pool = Executors.newFixedThreadPool(16)
+        val pool = Executors.newFixedThreadPool(48)
         try {
             val pending = ExecutorCompletionService<String?>(pool)
             val hosts = (1 until size - 1).map { start + it }.filter { it != ip }
             hosts.forEach { n ->
                 pending.submit(java.util.concurrent.Callable {
                     val host = "${(n shr 24) and 255}.${(n shr 16) and 255}.${(n shr 8) and 255}.${n and 255}"
+                    val open = runCatching {
+                        network.socketFactory.createSocket().use { s ->
+                            s.connect(java.net.InetSocketAddress(host, port), 350)
+                            true
+                        }
+                    }.getOrDefault(false)
+                    if (!open) return@Callable null
                     val url = "https://$host:$port"
                     runCatching {
-                        val conn = rawConnection("$url/discover", timeout = 500, withAuth = false)
+                        val conn = rawConnection("$url/discover", timeout = 1500, withAuth = false)
                         try {
                             val data = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                             if (data.optString("service") == "pc-remote") url else null
@@ -256,7 +263,11 @@ class Api(private val context: Context, val base: String) {
                     }.getOrNull()
                 })
             }
-            return hosts.mapNotNull { pending.take().get() }.distinct()
+            for (i in hosts.indices) {
+                val found = pending.take().get()
+                if (found != null) return listOf(found)
+            }
+            return emptyList()
         } finally { pool.shutdownNow() }
     }
 
@@ -275,7 +286,7 @@ class Api(private val context: Context, val base: String) {
         fun connect(context: Context, saved: String): ServerConnection {
             val port = runCatching { URI(saved).port }.getOrDefault(-1).takeIf { it > 0 && it != 5000 } ?: 8770
             val savedHttps = saved.takeIf { it.startsWith("https://") }.orEmpty()
-            return ServerConnector(
+            val server = ServerConnector(
                 probe = { url ->
                     runCatching {
                         val api = Api(context, url)
@@ -283,7 +294,6 @@ class Api(private val context: Context, val base: String) {
                         try {
                             val data = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                             if (data.optString("service") == "pc-remote") {
-                                api.ensurePaired()
                                 ServerConnection(url, data.optString("name", "pc-remote"))
                             } else null
                         } finally { conn.disconnect() }
@@ -291,6 +301,8 @@ class Api(private val context: Context, val base: String) {
                 },
                 discover = { Api(context, "").discover(port) },
             ).connect(savedHttps)
+            Api(context, server.url).ensurePaired()
+            return server
         }
 
         fun segment(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
