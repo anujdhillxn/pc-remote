@@ -25,7 +25,7 @@ import javax.net.ssl.TrustManagerFactory
 class Api(private val context: Context, val base: String) {
     private val cm = context.getSystemService(ConnectivityManager::class.java)
     private val prefs = context.getSharedPreferences("pc_remote_igbot", Context.MODE_PRIVATE)
-    private val sslFactory: SSLSocketFactory by lazy { caSslFactory(context) }
+    private val sslFactory: SSLSocketFactory get() = sharedSslFactory(context)
 
     fun wifi(): Network = cm.allNetworks.firstOrNull {
         cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
@@ -135,56 +135,65 @@ class Api(private val context: Context, val base: String) {
         } finally { conn.disconnect() }
     }
 
-    /** Builds the inbox summary from /accounts + /review/<username> through pc-remote. */
+    /** Builds the inbox summary from /accounts + /review/<username> in parallel through pc-remote. */
     fun inbox(): JSONObject {
         val accounts = jsonArray("/accounts")
+        val usernames = (0 until accounts.length())
+            .map { accounts.getJSONObject(it).optString("username") }
+            .filter { it.isNotBlank() }
+        val pool = Executors.newFixedThreadPool(usernames.size.coerceIn(1, 6))
+        val summaries = try {
+            val futures = usernames.map { username ->
+                pool.submit(java.util.concurrent.Callable {
+                    val review = json("/review/${segment(username)}")
+                    val status = review.optString("agentStatus", "STOPPED")
+                    val threads = review.optJSONArray("threads") ?: JSONArray()
+                    val comments = review.optJSONArray("comments") ?: JSONArray()
+                    val suggestions = review.optJSONArray("suggestions") ?: JSONArray()
+                    val queue = review.optJSONArray("queue") ?: JSONArray()
+                    val queuedKeys = HashSet<String>()
+                    for (q in 0 until queue.length()) {
+                        val key = queue.optJSONObject(q)?.optString("key").orEmpty()
+                        if (key.isNotBlank()) queuedKeys.add(key)
+                    }
+                    var posts = 0
+                    for (t in 0 until threads.length()) {
+                        val st = threads.optJSONObject(t)?.optString("status")
+                        if (st == "pending" || st == "uncertain") posts++
+                    }
+                    var replies = 0
+                    for (c in 0 until comments.length()) {
+                        val st = comments.optJSONObject(c)?.optString("status")
+                        if (st == "pending" || st == "uncertain") replies++
+                    }
+                    var follows = 0
+                    for (s in 0 until suggestions.length()) {
+                        val obj = suggestions.optJSONObject(s) ?: continue
+                        val st = obj.optString("status")
+                        val u = obj.optString("username")
+                        if ((st.isBlank() || st == "pending") && "follow:$u" !in queuedKeys) follows++
+                    }
+                    val needsHuman = status == "NEEDS_HUMAN"
+                    val total = posts + replies + follows + if (needsHuman) 1 else 0
+                    JSONObject()
+                        .put("username", username)
+                        .put("status", status)
+                        .put("posts", posts)
+                        .put("comments", replies)
+                        .put("follows", follows)
+                        .put("needsHuman", needsHuman)
+                        .put("total", total)
+                })
+            }
+            futures.map { it.get() }
+        } finally {
+            pool.shutdownNow()
+        }
         val summaryAccounts = JSONArray()
         var grandTotal = 0
-        for (i in 0 until accounts.length()) {
-            val username = accounts.getJSONObject(i).optString("username")
-            if (username.isBlank()) continue
-            val review = json("/review/${segment(username)}")
-            val status = review.optString("agentStatus", "STOPPED")
-            val threads = review.optJSONArray("threads") ?: JSONArray()
-            val comments = review.optJSONArray("comments") ?: JSONArray()
-            val suggestions = review.optJSONArray("suggestions") ?: JSONArray()
-            val queue = review.optJSONArray("queue") ?: JSONArray()
-            val queuedKeys = HashSet<String>()
-            for (q in 0 until queue.length()) {
-                val job = queue.optJSONObject(q) ?: continue
-                val key = job.optString("key")
-                if (key.isNotBlank()) queuedKeys.add(key)
-            }
-            var posts = 0
-            for (t in 0 until threads.length()) {
-                val st = threads.optJSONObject(t)?.optString("status")
-                if (st == "pending" || st == "uncertain") posts++
-            }
-            var replies = 0
-            for (c in 0 until comments.length()) {
-                val st = comments.optJSONObject(c)?.optString("status")
-                if (st == "pending" || st == "uncertain") replies++
-            }
-            var follows = 0
-            for (s in 0 until suggestions.length()) {
-                val obj = suggestions.optJSONObject(s) ?: continue
-                val st = obj.optString("status")
-                val u = obj.optString("username")
-                if ((st.isBlank() || st == "pending") && "follow:$u" !in queuedKeys) follows++
-            }
-            val needsHuman = status == "NEEDS_HUMAN"
-            val total = posts + replies + follows + if (needsHuman) 1 else 0
-            grandTotal += total
-            summaryAccounts.put(
-                JSONObject()
-                    .put("username", username)
-                    .put("status", status)
-                    .put("posts", posts)
-                    .put("comments", replies)
-                    .put("follows", follows)
-                    .put("needsHuman", needsHuman)
-                    .put("total", total)
-            )
+        for (item in summaries) {
+            grandTotal += item.getInt("total")
+            summaryAccounts.put(item)
         }
         return JSONObject()
             .put("service", "igbot")
@@ -283,6 +292,13 @@ class Api(private val context: Context, val base: String) {
     }
 
     companion object {
+        @Volatile private var cachedSslFactory: SSLSocketFactory? = null
+
+        private fun sharedSslFactory(context: Context): SSLSocketFactory =
+            cachedSslFactory ?: synchronized(this) {
+                cachedSslFactory ?: caSslFactory(context.applicationContext).also { cachedSslFactory = it }
+            }
+
         private fun caSslFactory(context: Context): SSLSocketFactory {
             val cf = CertificateFactory.getInstance("X.509")
             val ca = context.resources.openRawResource(CoreR.raw.saambha_ca).use { cf.generateCertificate(it) }
