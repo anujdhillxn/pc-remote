@@ -6,6 +6,7 @@ description = "Lightweight LAN daemon for controlling your Linux PC from phone a
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+flate2 = "1"
 futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }

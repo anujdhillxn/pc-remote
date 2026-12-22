@@ -1,6 +1,7 @@
 //! Generic localhost reverse proxy (HTTP + WebSocket) backed by `services.json`.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,8 +10,10 @@ use axum::body::{Body, to_bytes};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message as AxumMsg, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message as TungMsg;
@@ -137,9 +140,17 @@ async fn bridge_ws(client: WebSocket, ws_url: String) {
 
 async fn forward_http(client: &reqwest::Client, url: &str, req: Request) -> Response {
     let method = req.method().clone();
+    let wants_gzip = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("gzip"));
     let mut out = client.request(method, url);
     for (name, value) in req.headers() {
-        if matches!(name.as_str(), "host" | "authorization" | "content-length") {
+        if matches!(
+            name.as_str(),
+            "host" | "authorization" | "content-length" | "accept-encoding"
+        ) {
             continue;
         }
         out = out.header(name, value);
@@ -165,8 +176,33 @@ async fn forward_http(client: &reqwest::Client, url: &str, req: Request) -> Resp
         Err(e) => return (StatusCode::BAD_GATEWAY, format!("upstream read error: {e}")).into_response(),
     };
 
+    let already_encoded = headers.contains_key(header::CONTENT_ENCODING);
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let compressible = content_type.starts_with("application/json")
+        || content_type.starts_with("text/")
+        || content_type.starts_with("application/javascript");
+
+    let (payload, gzipped) = if wants_gzip && !already_encoded && compressible && bytes.len() > 1024 {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        if enc.write_all(&bytes).is_ok()
+            && let Ok(compressed) = enc.finish()
+        {
+            (compressed, true)
+        } else {
+            (bytes.to_vec(), false)
+        }
+    } else {
+        (bytes.to_vec(), false)
+    };
+
     let mut builder = Response::builder().status(status);
     for (name, value) in &headers {
+        if gzipped && matches!(name.as_str(), "content-length" | "transfer-encoding") {
+            continue;
+        }
         if let (Ok(n), Ok(v)) = (
             HeaderName::from_bytes(name.as_str().as_bytes()),
             HeaderValue::from_bytes(value.as_bytes()),
@@ -174,8 +210,13 @@ async fn forward_http(client: &reqwest::Client, url: &str, req: Request) -> Resp
             builder = builder.header(n, v);
         }
     }
+    if gzipped {
+        builder = builder
+            .header(header::CONTENT_ENCODING, "gzip")
+            .header(header::CONTENT_LENGTH, payload.len().to_string());
+    }
     builder
-        .body(Body::from(bytes))
+        .body(Body::from(payload))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 

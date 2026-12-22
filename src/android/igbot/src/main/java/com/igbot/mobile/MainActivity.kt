@@ -537,6 +537,14 @@ class MainActivity : Activity() {
             swipe.isRefreshing = true
         }
         request("Refreshing…", {
+            if (saved.startsWith("https://")) {
+                val direct = runCatching {
+                    val api = Api(this, saved)
+                    val result = if (name == null) api.inbox() else api.json("/review/${Api.segment(name)}")
+                    Loaded(ServerConnection(saved, lastServerName.ifBlank { "pc-remote" }), name, result)
+                }.getOrNull()
+                if (direct != null) return@request direct
+            }
             val server = Api.connect(this, saved)
             val selected = if (saved.isNotBlank() && saved != server.url) null else name
             val result = if (selected == null) Api(this, server.url).inbox() else Api(this, server.url).json("/review/${Api.segment(selected)}")
