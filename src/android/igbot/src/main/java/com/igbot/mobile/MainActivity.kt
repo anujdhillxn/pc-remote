@@ -2211,7 +2211,7 @@ class MainActivity : Activity() {
                     setMargins(dp(10), dp(10), dp(10), dp(10))
                 })
 
-                mediaFrame.setOnClickListener { playVideo(settings.server + streamPath) }
+                mediaFrame.setOnClickListener { playVideo(streamPath) }
                 loadInlineThumbnail(preview, "thumb:${settings.server}$streamPath", media.optString("thumbnail"), spinner)
             } else {
                 loadImage(preview, streamPath, spinner)
@@ -2704,8 +2704,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun playVideo(url: String) {
-        if (runCatching { Api(this, settings.server).wifi() }.isFailure) {
+    private fun playVideo(path: String) {
+        val base = settings.server
+        if (runCatching { Api(this, base).wifi() }.isFailure) {
             showBanner("Connect to Wi-Fi to play this video.", BannerKind.WARN)
             return
         }
@@ -2719,11 +2720,17 @@ class MainActivity : Activity() {
         container.addView(video, FrameLayout.LayoutParams(MATCH_PARENT, dp(420), Gravity.CENTER))
         container.addView(loading, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
 
+        val tmpFile = java.io.File.createTempFile("igbot-reel-", ".mp4", cacheDir)
+        var dismissed = false
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setView(container)
             .setNegativeButton("Close", null)
             .create()
-        dialog.setOnDismissListener { video.stopPlayback() }
+        dialog.setOnDismissListener {
+            dismissed = true
+            video.stopPlayback()
+            tmpFile.delete()
+        }
         dialog.show()
         video.setMediaController(MediaController(this).apply { setAnchorView(video) })
         video.setOnPreparedListener { mp ->
@@ -2736,7 +2743,21 @@ class MainActivity : Activity() {
             dialog.dismiss()
             true
         }
-        video.setVideoURI(Uri.parse(url))
+        Thread {
+            val err = runCatching { Api(this, base).downloadToFile(path, tmpFile) }.exceptionOrNull()
+            runOnUiThread {
+                if (dismissed || isDestroyed) {
+                    tmpFile.delete()
+                    return@runOnUiThread
+                }
+                if (err != null) {
+                    showBanner(err.message ?: "Couldn't download this video.", BannerKind.ERROR)
+                    dialog.dismiss()
+                } else {
+                    video.setVideoPath(tmpFile.absolutePath)
+                }
+            }
+        }.start()
     }
 
     private fun browse(url: String) {

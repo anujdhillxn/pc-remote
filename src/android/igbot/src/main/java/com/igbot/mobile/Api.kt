@@ -230,6 +230,17 @@ class Api(private val context: Context, val base: String) {
         } finally { conn.disconnect() }
     }
 
+    fun downloadToFile(path: String, dest: java.io.File) {
+        ensurePaired()
+        val conn = connection(path, 30000)
+        try {
+            check(conn.responseCode in 200..299) { "Video unavailable (${conn.responseCode})" }
+            conn.inputStream.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output, 16 * 1024) }
+            }
+        } finally { conn.disconnect() }
+    }
+
     fun discover(port: Int = 8770): List<String> {
         val network = wifi()
         val local = cm.getLinkProperties(network)?.linkAddresses?.firstOrNull {
