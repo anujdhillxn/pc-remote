@@ -12,11 +12,11 @@ data class Settings(
     val discoverReadTimeoutMs: Int = 3_000,
     val pairReadTimeoutMs: Int = 75_000,  // the desktop waits up to 60s for Allow
     val commandReadTimeoutMs: Int = 130_000,  // the server waits for Claude to finish (up to ~120s)
-    // The touchpad. The desktop speeds the pointer up further for fast slides.
-    val pointerSpeed: Float = 2f,  // desktop pixels per dp a finger slides
-    val scrollStepDp: Float = 24f,  // how far two fingers slide per notch of the wheel
+    // The air mouse.
+    val airMouseSpeed: Float = 1500f,  // desktop pixels per radian it turns (before the desktop's acceleration)
+    val airMouseDeadZone: Float = 0.02f,  // rad/s of turning taken for a steady hand's tremble
+    val gyroPeriodUs: Int = 8_000,  // how often the gyroscope reports
+    val scrollStepDp: Float = 24f,  // how far a finger slides on the phone's wheel per notch
     val crownNotchesPerTurn: Float = 1f,  // per unit of the crown's AXIS_SCROLL
-    val tapSlopDp: Float = 8f,  // a touch that slides further isn't a tap
-    val rightClickHoldMs: Long = 500,  // a tap held this long is a right click
     val mousePingSeconds: Long = 10,
 )

@@ -197,8 +197,9 @@ class SaambhaTest {
 
         saambha.openMouse(onClosed = {}).use { mouse ->
             mouse.move(12, -3, timeMs = 1000)
-            mouse.click(MouseButton.RIGHT, timeMs = 1010)
-            mouse.scroll(-2, timeMs = 1020)
+            mouse.press(MouseButton.RIGHT, timeMs = 1010)
+            mouse.release(MouseButton.RIGHT, timeMs = 1020)
+            mouse.scroll(-2, timeMs = 1030)
         }
 
         val socket = sockets.opened.single()
@@ -207,8 +208,9 @@ class SaambhaTest {
         assertEquals(
             listOf(
                 mapOf("type" to "move", "dx" to 12, "dy" to -3, "t" to 1000),
-                mapOf("type" to "click", "button" to "right", "t" to 1010),
-                mapOf("type" to "scroll", "notches" to -2, "t" to 1020),
+                mapOf("type" to "press", "button" to "right", "t" to 1010),
+                mapOf("type" to "release", "button" to "right", "t" to 1020),
+                mapOf("type" to "scroll", "notches" to -2, "t" to 1030),
             ),
             socket.sent.map { JSONObject(it).toMap() },
         )

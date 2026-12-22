@@ -21,7 +21,8 @@ enum class MouseButton(val wire: String) { LEFT("left"), RIGHT("right") }
  */
 interface Mouse {
     fun move(dx: Int, dy: Int, timeMs: Long)
-    fun click(button: MouseButton, timeMs: Long)
+    fun press(button: MouseButton, timeMs: Long)
+    fun release(button: MouseButton, timeMs: Long)
 
     /** Positive scrolls up, like turning a wheel away from you. */
     fun scroll(notches: Int, timeMs: Long)
@@ -36,8 +37,11 @@ internal class RemoteMouse(private val socket: WebSocketConnection, private val 
     override fun move(dx: Int, dy: Int, timeMs: Long) =
         send(JSONObject().put("type", "move").put("dx", dx).put("dy", dy), timeMs)
 
-    override fun click(button: MouseButton, timeMs: Long) =
-        send(JSONObject().put("type", "click").put("button", button.wire), timeMs)
+    override fun press(button: MouseButton, timeMs: Long) =
+        send(JSONObject().put("type", "press").put("button", button.wire), timeMs)
+
+    override fun release(button: MouseButton, timeMs: Long) =
+        send(JSONObject().put("type", "release").put("button", button.wire), timeMs)
 
     override fun scroll(notches: Int, timeMs: Long) =
         send(JSONObject().put("type", "scroll").put("notches", notches), timeMs)

@@ -28,7 +28,7 @@ import kotlin.concurrent.thread
 /**
  * Shows only a spinner while connecting (scan + pair if needed); pull down to retry if that fails.
  * Once connected it opens speech input, sends the words to saambha, and shows the reply.
- * Mouse opens the touchpad.
+ * Mouse opens the air mouse.
  */
 class MainActivity : Activity() {
 
@@ -53,7 +53,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Tile tapped again while the app is open: start a new question.
+        // The tile or complication tapped again while the app is open: start a new question.
         if (busy) return
         if (connectScreen.connected) startListening() else listenWhenConnected = true
     }

@@ -1,0 +1,5 @@
+<!-- Black and white, to sit with any watch face. -->
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="ic_launcher_foreground">#000000</color>
+</resources>

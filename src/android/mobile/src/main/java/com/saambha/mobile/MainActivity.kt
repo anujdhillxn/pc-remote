@@ -3,6 +3,7 @@ package com.saambha.mobile
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -25,12 +26,13 @@ import com.saambha.core.ConnectScreen
 import com.saambha.core.MouseActivity
 import com.saambha.core.Saambha
 import com.saambha.core.SaambhaClient
+import com.saambha.core.ThemeColors
 import kotlin.concurrent.thread
 
 /**
  * Shows only a spinner while connecting to the saambha server (scan + pair if needed); pull down
- * to retry if that fails. Then: tap the mic, speak (the phone's own speech recognition), and the
- * words go to saambha. The reply is shown and spoken on the phone. Mouse opens the touchpad.
+ * to retry if that fails. Then: tap the mascot, speak (the phone's own speech recognition), and the
+ * words go to saambha. The reply is shown and spoken on the phone. Mouse opens the air mouse.
  */
 class MainActivity : Activity() {
 
@@ -118,16 +120,19 @@ class MainActivity : Activity() {
     }
 
     private fun buildLayout(): View {
-        // Connected: status, conversation, mic.
+        // Connected: status, conversation, the button to speak.
         status = text(13f, Color.GRAY)
         heard = text(16f, Color.GRAY).apply { setPadding(0, dp(32), 0, 0) }
         reply = text(19f, Color.WHITE).apply { setPadding(0, dp(12), 0, dp(32)) }
+        val colors = ThemeColors(this)
         micButton = ImageButton(this).apply {
-            setImageResource(com.saambha.core.R.drawable.ic_mic)
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            setImageResource(com.saambha.core.R.drawable.ic_listening)
+            imageTintList = ColorStateList.valueOf(colors.onAccent)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(22), dp(22), dp(22), dp(22))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFFC0392B.toInt())
+                setColor(colors.accent)
             }
             contentDescription = "Speak"
             layoutParams = LinearLayout.LayoutParams(dp(132), dp(132))

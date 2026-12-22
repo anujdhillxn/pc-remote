@@ -96,8 +96,13 @@ class RecordingMouse : Mouse {
         times += timeMs
     }
 
-    override fun click(button: MouseButton, timeMs: Long) {
-        done += "click ${button.wire}"
+    override fun press(button: MouseButton, timeMs: Long) {
+        done += "press ${button.wire}"
+        times += timeMs
+    }
+
+    override fun release(button: MouseButton, timeMs: Long) {
+        done += "release ${button.wire}"
         times += timeMs
     }
 

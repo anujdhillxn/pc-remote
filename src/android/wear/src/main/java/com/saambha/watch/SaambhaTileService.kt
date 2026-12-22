@@ -1,20 +1,24 @@
 package com.saambha.watch
 
 import androidx.wear.protolayout.ActionBuilders
-import androidx.wear.protolayout.ColorBuilders.argb
 import androidx.wear.protolayout.DimensionBuilders.dp
 import androidx.wear.protolayout.DimensionBuilders.expand
 import androidx.wear.protolayout.LayoutElementBuilders
 import androidx.wear.protolayout.ModifiersBuilders
 import androidx.wear.protolayout.ResourceBuilders
 import androidx.wear.protolayout.TimelineBuilders
+import androidx.wear.protolayout.material3.icon
+import androidx.wear.protolayout.material3.iconButton
+import androidx.wear.protolayout.material3.materialScope
+import androidx.wear.protolayout.material3.text
+import androidx.wear.protolayout.types.layoutString
 import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
-/** A tile with one big mic button that opens [MainActivity] (which starts listening). */
+/** A tile with one big button, the mascot listening, that opens [MainActivity] (which starts listening). */
 class SaambhaTileService : TileService() {
 
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> {
@@ -27,46 +31,28 @@ class SaambhaTileService : TileService() {
             )
             .build()
 
-        val micButton = LayoutElementBuilders.Box.Builder()
-            .setWidth(dp(BUTTON_DP))
-            .setHeight(dp(BUTTON_DP))
-            .setModifiers(
-                ModifiersBuilders.Modifiers.Builder()
-                    .setClickable(ModifiersBuilders.Clickable.Builder().setId("ask").setOnClick(launch).build())
-                    .setBackground(
-                        ModifiersBuilders.Background.Builder()
-                            .setColor(argb(0xFFC0392B.toInt()))
-                            .setCorner(ModifiersBuilders.Corner.Builder().setRadius(dp(BUTTON_DP / 2)).build())
-                            .build()
-                    )
-                    .build()
-            )
-            .addContent(
-                LayoutElementBuilders.Image.Builder()
-                    .setResourceId(MIC_ID)
-                    .setWidth(dp(48f))
-                    .setHeight(dp(48f))
-                    .build()
-            )
-            .build()
-
-        val label = LayoutElementBuilders.Text.Builder()
-            .setText("Ask Saambha")
-            .setFontStyle(LayoutElementBuilders.FontStyle.Builder().setColor(argb(0xFFFFFFFF.toInt())).build())
-            .build()
-
-        val root = LayoutElementBuilders.Box.Builder()
-            .setWidth(expand())
-            .setHeight(expand())
-            .addContent(
-                LayoutElementBuilders.Column.Builder()
-                    .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-                    .addContent(micButton)
-                    .addContent(LayoutElementBuilders.Spacer.Builder().setHeight(dp(10f)).build())
-                    .addContent(label)
-                    .build()
-            )
-            .build()
+        // In the watch face's colours where the watch has them (Wear OS 6), Material's own elsewhere.
+        val root = materialScope(this, requestParams.deviceConfiguration) {
+            LayoutElementBuilders.Box.Builder()
+                .setWidth(expand())
+                .setHeight(expand())
+                .addContent(
+                    LayoutElementBuilders.Column.Builder()
+                        .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
+                        .addContent(
+                            iconButton(
+                                onClick = ModifiersBuilders.Clickable.Builder().setId("ask").setOnClick(launch).build(),
+                                iconContent = { icon(MASCOT_ID, width = dp(56f), height = dp(56f)) },
+                                width = dp(BUTTON_DP),
+                                height = dp(BUTTON_DP),
+                            )
+                        )
+                        .addContent(LayoutElementBuilders.Spacer.Builder().setHeight(dp(10f)).build())
+                        .addContent(text("Ask Saambha".layoutString))
+                        .build()
+                )
+                .build()
+        }
 
         return Futures.immediateFuture(
             TileBuilders.Tile.Builder()
@@ -83,11 +69,11 @@ class SaambhaTileService : TileService() {
             ResourceBuilders.Resources.Builder()
                 .setVersion(RESOURCES_VERSION)
                 .addIdToImageMapping(
-                    MIC_ID,
+                    MASCOT_ID,
                     ResourceBuilders.ImageResource.Builder()
                         .setAndroidResourceByResId(
                             ResourceBuilders.AndroidImageResourceByResId.Builder()
-                                .setResourceId(com.saambha.core.R.drawable.ic_mic)
+                                .setResourceId(com.saambha.core.R.drawable.ic_listening)
                                 .build()
                         )
                         .build()
@@ -96,8 +82,8 @@ class SaambhaTileService : TileService() {
         )
 
     private companion object {
-        const val RESOURCES_VERSION = "1"
-        const val MIC_ID = "mic"
+        const val RESOURCES_VERSION = "2"
+        const val MASCOT_ID = "mascot"
         const val BUTTON_DP = 96f
     }
 }

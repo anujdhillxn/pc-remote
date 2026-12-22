@@ -10,7 +10,7 @@ use axum::response::Response;
 use serde_json::Value;
 
 use crate::AppState;
-use crate::mouse::{Pacer, VirtualMouse, play};
+use crate::mouse::{Mouse, Pacer, Player, VirtualMouse};
 
 pub async fn touchpad(
     State(_state): State<Arc<AppState>>,
@@ -26,8 +26,8 @@ fn describe(error: &std::io::Error) -> String {
 }
 
 async fn move_the_mouse(from: IpAddr, mut socket: WebSocket) {
-    let mut mouse = match VirtualMouse::open(std::path::Path::new("/dev/uinput"), "pc-remote touchpad") {
-        Ok(mouse) => mouse,
+    let mut player = match VirtualMouse::open(std::path::Path::new("/dev/uinput"), "pc-remote mouse") {
+        Ok(mouse) => Player::new(Box::new(mouse) as Box<dyn Mouse>),
         Err(e) => {
             log::warn!("MOUSE: can't make a mouse: {e}");
             let close = CloseFrame {
@@ -55,7 +55,7 @@ async fn move_the_mouse(from: IpAddr, mut socket: WebSocket) {
     });
     while let Some((play_at, message)) = to_play.recv().await {
         tokio::time::sleep_until((start + Duration::from_secs_f64(play_at.max(0.0))).into()).await;
-        if let Err(e) = play(&mut mouse, &message) {
+        if let Err(e) = player.play(&message) {
             log::warn!("MOUSE: {e}");
         }
     }

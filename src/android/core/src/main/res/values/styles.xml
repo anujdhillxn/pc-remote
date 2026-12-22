@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Saambha.Touchpad" parent="@android:style/Theme.DeviceDefault.NoActionBar">
-        <!-- On the watch, sliding right would close the touchpad instead of moving the mouse. -->
+    <style name="Saambha.Mouse" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <!-- On the watch, sliding right would close the mouse instead of moving it. -->
         <item name="android:windowSwipeToDismiss">false</item>
     </style>
 </resources>

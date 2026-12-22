@@ -32,7 +32,7 @@ class ConnectScreen(
 
     /** Pulling down pulls out the animated indicator; releasing past the threshold retries. */
     val view: SwipeRefreshLayout = SwipeRefreshLayout(activity).apply {
-        setColorSchemeColors(0xFFC0392B.toInt())
+        setColorSchemeColors(ThemeColors(activity).accent)
         setProgressBackgroundColorSchemeColor(0xFF2A2A2A.toInt())
         addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL

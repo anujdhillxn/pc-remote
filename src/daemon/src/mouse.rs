@@ -1,4 +1,4 @@
-//! A virtual mouse made with the kernel's uinput, which the phone and watch apps move through /mouse.
+//! A virtual mouse made with the kernel's uinput, which the phone and watch apps' air mouse moves through /mouse.
 //!
 //! The desktop sees it as a real mouse, so it works the same on X11 and on any Wayland desktop, and the
 //! desktop's own pointer acceleration applies to it.
@@ -37,9 +37,16 @@ const UI_SET_EVBIT: u64 = ioc(1, 100, 4);
 const UI_SET_KEYBIT: u64 = ioc(1, 101, 4);
 const UI_SET_RELBIT: u64 = ioc(1, 102, 4);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Left,
+    Right,
+}
+
 pub trait Mouse: Send {
     fn move_by(&mut self, dx: i32, dy: i32) -> std::io::Result<()>;
-    fn click(&mut self, right: bool) -> std::io::Result<()>;
+    fn press(&mut self, button: Button) -> std::io::Result<()>;
+    fn release(&mut self, button: Button) -> std::io::Result<()>;
     /// Positive scrolls up, like turning a wheel away from you.
     fn scroll(&mut self, notches: i32) -> std::io::Result<()>;
 }
@@ -95,14 +102,23 @@ impl Mouse for VirtualMouse {
         self.send(&[(EV_REL, REL_X, dx), (EV_REL, REL_Y, dy)])
     }
 
-    fn click(&mut self, right: bool) -> std::io::Result<()> {
-        let button = if right { BTN_RIGHT } else { BTN_LEFT };
-        self.send(&[(EV_KEY, button, 1)])?;
-        self.send(&[(EV_KEY, button, 0)])
+    fn press(&mut self, button: Button) -> std::io::Result<()> {
+        self.send(&[(EV_KEY, code(button), 1)])
+    }
+
+    fn release(&mut self, button: Button) -> std::io::Result<()> {
+        self.send(&[(EV_KEY, code(button), 0)])
     }
 
     fn scroll(&mut self, notches: i32) -> std::io::Result<()> {
         self.send(&[(EV_REL, REL_WHEEL, notches)])
+    }
+}
+
+fn code(button: Button) -> u16 {
+    match button {
+        Button::Left => BTN_LEFT,
+        Button::Right => BTN_RIGHT,
     }
 }
 
@@ -112,21 +128,56 @@ impl Drop for VirtualMouse {
     }
 }
 
-/// Does what a touchpad [message] says with [mouse].
-pub fn play(mouse: &mut dyn Mouse, message: &Value) -> std::io::Result<()> {
-    let number = |key: &str| message[key].as_i64().and_then(|n| i32::try_from(n).ok());
-    match (message["type"].as_str(), message["button"].as_str()) {
-        (Some("move"), _) if number("dx").is_some() && number("dy").is_some() => mouse.move_by(number("dx").unwrap(), number("dy").unwrap()),
-        (Some("click"), Some(button @ ("left" | "right"))) => mouse.click(button == "right"),
-        (Some("scroll"), _) if number("notches").is_some() => mouse.scroll(number("notches").unwrap()),
-        _ => {
-            log::warn!("MOUSE: ignored {message}");
-            Ok(())
+/// Plays an app's messages on its mouse. Buttons it pressed are let go when it's dropped: an app
+/// that's gone mid-drag mustn't leave one down.
+pub struct Player {
+    mouse: Box<dyn Mouse>,
+    held: Vec<Button>,
+}
+
+impl Player {
+    pub fn new(mouse: Box<dyn Mouse>) -> Player {
+        Player { mouse, held: Vec::new() }
+    }
+
+    pub fn play(&mut self, message: &Value) -> std::io::Result<()> {
+        let number = |key: &str| message[key].as_i64().and_then(|n| i32::try_from(n).ok());
+        let button = match message["button"].as_str() {
+            Some("left") => Some(Button::Left),
+            Some("right") => Some(Button::Right),
+            _ => None,
+        };
+        match (message["type"].as_str(), button) {
+            (Some("move"), _) if number("dx").is_some() && number("dy").is_some() => self.mouse.move_by(number("dx").unwrap(), number("dy").unwrap()),
+            (Some("press"), Some(button)) => {
+                self.held.retain(|held| *held != button);
+                self.held.push(button);
+                self.mouse.press(button)
+            }
+            (Some("release"), Some(button)) => {
+                self.held.retain(|held| *held != button);
+                self.mouse.release(button)
+            }
+            (Some("scroll"), _) if number("notches").is_some() => self.mouse.scroll(number("notches").unwrap()),
+            _ => {
+                log::warn!("MOUSE: ignored {message}");
+                Ok(())
+            }
         }
     }
 }
 
-/// Plays a touchpad's events at the pace they happened, not in the bunches the network brings them in
+impl Drop for Player {
+    fn drop(&mut self) {
+        for button in std::mem::take(&mut self.held) {
+            if let Err(e) = self.mouse.release(button) {
+                log::warn!("MOUSE: {e}");
+            }
+        }
+    }
+}
+
+/// Plays an air mouse's events at the pace they happened, not in the bunches the network brings them in
 /// (a watch on weak Wi-Fi delivers ~10 at a time). The desktop speeds the pointer up by how fast moves
 /// come, so bunches make it lurch.
 ///
@@ -161,6 +212,8 @@ impl Pacer {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use serde_json::json;
 
     use super::*;
@@ -183,37 +236,73 @@ mod tests {
         assert!(!devices().contains(&name));
     }
 
-    #[derive(Default)]
-    struct Recorded(Vec<String>);
+    #[derive(Clone, Default)]
+    struct Recorded(Arc<Mutex<Vec<String>>>);
 
-    impl Mouse for Recorded {
-        fn move_by(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
-            self.0.push(format!("move {dx} {dy}"));
+    impl Recorded {
+        fn did(&self, what: String) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(what);
             Ok(())
         }
 
-        fn click(&mut self, right: bool) -> std::io::Result<()> {
-            self.0.push(format!("click {}", if right { "right" } else { "left" }));
-            Ok(())
-        }
-
-        fn scroll(&mut self, notches: i32) -> std::io::Result<()> {
-            self.0.push(format!("scroll {notches}"));
-            Ok(())
+        fn done(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
         }
     }
 
-    #[test]
-    fn the_apps_messages_move_click_and_scroll_and_others_are_ignored() {
-        let mut mouse = Recorded::default();
-
-        for message in [json!({"type": "move", "dx": 3, "dy": -2, "t": 5}), json!({"type": "click", "button": "right"}),
-                        json!({"type": "scroll", "notches": -1}), json!({"type": "click", "button": "middle"}),
-                        json!({"type": "move", "dx": "far"}), json!("nonsense")] {
-            play(&mut mouse, &message).unwrap();
+    impl Mouse for Recorded {
+        fn move_by(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
+            self.did(format!("move {dx} {dy}"))
         }
 
-        assert_eq!(mouse.0, ["move 3 -2", "click right", "scroll -1"]);
+        fn press(&mut self, button: Button) -> std::io::Result<()> {
+            self.did(format!("press {button:?}"))
+        }
+
+        fn release(&mut self, button: Button) -> std::io::Result<()> {
+            self.did(format!("release {button:?}"))
+        }
+
+        fn scroll(&mut self, notches: i32) -> std::io::Result<()> {
+            self.did(format!("scroll {notches}"))
+        }
+    }
+
+    /// What a mouse was told to do while a Player played [messages], and once it's dropped.
+    fn played(messages: &[Value]) -> Vec<String> {
+        let mouse = Recorded::default();
+        let mut player = Player::new(Box::new(mouse.clone()));
+        for message in messages {
+            player.play(message).unwrap();
+        }
+        drop(player);
+        mouse.done()
+    }
+
+    #[test]
+    fn the_apps_messages_move_press_release_and_scroll_and_others_are_ignored() {
+        let done = played(&[json!({"type": "move", "dx": 3, "dy": -2, "t": 5}), json!({"type": "press", "button": "right"}),
+                            json!({"type": "release", "button": "right"}), json!({"type": "scroll", "notches": -1}),
+                            json!({"type": "press", "button": "middle"}), json!({"type": "click", "button": "left"}),
+                            json!({"type": "move", "dx": "far"}), json!("nonsense")]);
+
+        assert_eq!(done, ["move 3 -2", "press Right", "release Right", "scroll -1"]);
+    }
+
+    #[test]
+    fn a_held_button_drags() {
+        let done = played(&[json!({"type": "press", "button": "left"}), json!({"type": "move", "dx": 30, "dy": 0}),
+                            json!({"type": "release", "button": "left"})]);
+
+        assert_eq!(done, ["press Left", "move 30 0", "release Left"]);
+    }
+
+    #[test]
+    fn buttons_still_down_are_let_go_when_the_app_is_gone() {
+        let done = played(&[json!({"type": "press", "button": "left"}), json!({"type": "press", "button": "right"}),
+                            json!({"type": "release", "button": "right"})]);
+
+        assert_eq!(done, ["press Left", "press Right", "release Right", "release Left"]);
     }
 
     /// When a Pacer plays [events], each (happened on the device, arrived here).
