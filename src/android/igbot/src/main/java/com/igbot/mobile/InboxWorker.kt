@@ -18,7 +18,7 @@ class InboxWorker(context: Context, params: WorkerParameters) : Worker(context, 
         val server = settings.server
         if (!settings.enabled || server.isBlank()) return Result.success()
         return try {
-            val data = Api(applicationContext, server).json("/mobile/inbox")
+            val data = Api(applicationContext, server).inbox()
             check(data.optString("service") == "igbot" && data.optInt("apiVersion") == 1) { "Incompatible server" }
             synchronized(lock) {
                 if (isStopped || settings.server != server || !settings.enabled) return Result.success()

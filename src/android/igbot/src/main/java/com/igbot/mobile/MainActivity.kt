@@ -539,7 +539,7 @@ class MainActivity : Activity() {
         request("Refreshing…", {
             val server = Api.connect(this, saved)
             val selected = if (saved.isNotBlank() && saved != server.url) null else name
-            val result = Api(this, server.url).json(if (selected == null) "/mobile/inbox" else "/review/${Api.segment(selected)}")
+            val result = if (selected == null) Api(this, server.url).inbox() else Api(this, server.url).json("/review/${Api.segment(selected)}")
             Loaded(server, selected, result)
         }, onFailure = {
             connectionSpinner.visibility = View.GONE
@@ -3123,11 +3123,12 @@ class MainActivity : Activity() {
             base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
             else -> "ws://$base"
         }
-        val uri = URI("$wsBase/monitor/${Api.segment(name)}")
+        val uri = URI("$wsBase/proxy/igbot/monitor/${Api.segment(name)}")
         val api = Api(this, base)
         val socket = MonitorSocket(
             uri = uri,
             openSocket = { host, port, tls -> api.openLocalSocket(host, port, tls) },
+            headers = api.authHeaders(),
             onOpen = {
                 runOnUiThread {
                     if (isDestroyed || token != liveGeneration) return@runOnUiThread

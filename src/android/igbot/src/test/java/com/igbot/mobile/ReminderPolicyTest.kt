@@ -34,7 +34,7 @@ class ReminderPolicyTest {
         assertEquals(ReminderPolicy.HOUR, ReminderPolicy.afterNotification(0, ReminderPolicy.State(0, -9)).nextAt)
     }
     @Test fun addressValidation() {
-        assertEquals("http://192.168.1.2:5000", Api.normalize(" 192.168.1.2:5000/ "))
+        assertEquals("https://192.168.1.2:8770", Api.normalize(" 192.168.1.2:8770/ "))
         assertEquals("https://igbot.local", Api.normalize("https://igbot.local"))
         for (bad in listOf("file:///etc/passwd", "http://user:pass@192.168.1.2", "http://192.168.1.2/path", "http://192.168.1.2?x=1", "http://192.168.1.2:0", "http://192.168.1.2:99999")) {
             assertTrue("Reject $bad", runCatching { Api.normalize(bad) }.isFailure)
