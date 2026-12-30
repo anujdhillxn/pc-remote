@@ -1,5 +1,7 @@
 package com.igbot.mobile
 
+import com.pcremote.core.Server
+
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -42,7 +44,6 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -522,7 +523,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class Loaded(val server: ServerConnection, val account: String?, val data: JSONObject)
+    private data class Loaded(val server: Server, val account: String?, val data: JSONObject)
 
     private fun refresh() {
         if (busy) return
@@ -537,15 +538,14 @@ class MainActivity : Activity() {
             swipe.isRefreshing = true
         }
         request("Refreshing…", {
-            if (saved.startsWith("https://")) {
-                val direct = runCatching {
-                    val api = Api(this, saved)
-                    val result = if (name == null) api.inbox() else api.json("/review/${Api.segment(name)}")
-                    Loaded(ServerConnection(saved, lastServerName.ifBlank { "pc-remote" }), name, result)
-                }.getOrNull()
-                if (direct != null) return@request direct
+            val server = Api.connect(this, saved) { message ->
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        if (data == null) connectionMessage.text = message
+                        else showBanner(message, BannerKind.WARN)
+                    }
+                }
             }
-            val server = Api.connect(this, saved)
             val selected = if (saved.isNotBlank() && saved != server.url) null else name
             val result = if (selected == null) Api(this, server.url).inbox() else Api(this, server.url).json("/review/${Api.segment(selected)}")
             Loaded(server, selected, result)
@@ -983,8 +983,6 @@ class MainActivity : Activity() {
         val live = rawStatus in listOf("IDLE", "BUSY", "NEEDS_HUMAN")
         val queueItems = current.optJSONArray("queue")?.objects().orEmpty()
         val queuedKeys = queueItems.map { it.optString("key") }.toSet()
-        val likesToday = current.optInt("likesToday", 0)
-        val likesPerDay = current.optInt("likesPerDay", 40)
         val approvedPosts = current.optJSONArray("threads")?.objects()?.count { it.optString("status") == "approved" } ?: 0
         val approvedComments = current.optJSONArray("comments")?.objects()?.count { it.optString("status") == "approved" } ?: 0
         val runMessage = current.optJSONObject("run")?.optString("message").orEmpty()
@@ -1057,10 +1055,9 @@ class MainActivity : Activity() {
         }
         box.addView(findRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Do section (coalesces daily likes & approved counts directly into buttons)
+        // Do section (coalesces approved counts directly into buttons)
         box.addView(label("Do", 12.5f, textMuted, bold = true), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14); bottomMargin = dp(6) })
         val doTasks = listOf(
-            Triple("likes", "Like posts · $likesToday/$likesPerDay", live && "run:likes" !in queuedKeys),
             Triple("post", "Post carousel · $approvedPosts/5 approved", live && approvedPosts >= 5 && "run:post" !in queuedKeys),
             Triple("postComments", "Post comments · $approvedComments approved", live && approvedComments > 0 && "run:postComments" !in queuedKeys),
         )
@@ -1131,12 +1128,12 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(8))
         }
 
-        // 3-tab segmented switcher: Persona | Notes | Schedule
+        // Segmented switcher: Persona | Notes | Schedule | Limits
         val segTray = row().apply {
             background = roundedBox(surfaceAltColor, borderColor, 10)
             setPadding(dp(3), dp(3), dp(3), dp(3))
         }
-        val paneNames = listOf("Persona", "Notes", "Schedule")
+        val paneNames = listOf("Persona", "Notes", "Schedule", "Limits")
         val panes = mutableListOf<LinearLayout>()
         val segTabs = mutableListOf<TextView>()
 
@@ -1373,6 +1370,83 @@ class MainActivity : Activity() {
         panes.add(schedulePane)
         root.addView(schedulePane)
 
+        // Pane 3: how much may wait for approval, and what the account does on its own
+        val limitsPane = column()
+        val limitsStatus = label("", 12.5f, textSecondary)
+        fun saveSetting(path: String, body: JSONObject) {
+            limitsStatus.text = "Saving…"; limitsStatus.setTextColor(accent)
+            agentOps.execute {
+                val res = runCatching {
+                    val api = Api(this, settings.server)
+                    api.json("/review/${Api.segment(name)}/$path", "PUT", body)
+                    api.json("/review/${Api.segment(name)}")
+                }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    res.onSuccess { fresh ->
+                        limitsStatus.text = "Saved"; limitsStatus.setTextColor(approveText)
+                        if (account == name) { data = fresh; renderReview(fresh, name) }
+                    }.onFailure { limitsStatus.text = it.message ?: "Failed to save"; limitsStatus.setTextColor(rejectText) }
+                }
+            }
+        }
+        fun numberInput(value: String, description: String) = styledInput(
+            initial = value,
+            placeholder = "1 to 200",
+            description = description,
+            singleLine = true,
+            type = InputType.TYPE_CLASS_NUMBER,
+        )
+        fun number(input: EditText) = input.text.toString().toIntOrNull() ?: 0
+        fun rowParams(top: Int) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) }
+
+        limitsPane.addView(label("Stops finding more while this many are already waiting for your approval.", 12f, textMuted))
+        val limitsObj = current.optJSONObject("limits") ?: JSONObject()
+        val limitInputs = linkedMapOf<String, EditText>()
+        for ((task, title) in ReviewTabs.LIMITS) {
+            limitsPane.addView(label(title, 13f, textPrimary), rowParams(6))
+            val input = numberInput(limitsObj.optString(task), title)
+            limitInputs[task] = input
+            limitsPane.addView(input, rowParams(3))
+        }
+        limitsPane.addView(styledButton("Save limits", approveBg, approveBorder, approveText) {
+            val payload = JSONObject()
+            limitInputs.forEach { (k, v) -> payload.put(k, number(v)) }
+            saveSetting("limits", JSONObject().put("limits", payload))
+        }, rowParams(10))
+
+        limitsPane.addView(label("Auto-publish: does these without your approval, up to the number a day. Pictures go out as their modified version if they have one. A post is one carousel.", 12f, textMuted), rowParams(18))
+        val autoObj = current.optJSONObject("auto") ?: JSONObject()
+        val autoInputs = linkedMapOf<String, Pair<android.widget.CheckBox, EditText>>()
+        for ((task, title) in ReviewTabs.AUTO) {
+            val saved = autoObj.optJSONObject(task) ?: JSONObject()
+            val toggle = android.widget.CheckBox(this).apply {
+                text = title
+                textSize = 14f
+                setTextColor(textPrimary)
+                isChecked = saved.optBoolean("on", false)
+            }
+            val perDay = numberInput(saved.optString("perDay"), "$title, most a day")
+            autoInputs[task] = toggle to perDay
+            limitsPane.addView(toggle, rowParams(6))
+            limitsPane.addView(perDay, rowParams(3))
+        }
+        limitsPane.addView(label("Likes a day at most. Posts are liked while looking for ones to comment on.", 12f, textMuted), rowParams(10))
+        val likesInput = numberInput(autoObj.optString("likesPerDay"), "Likes, most a day")
+        limitsPane.addView(likesInput, rowParams(3))
+        fun saveAuto() {
+            val payload = JSONObject()
+            autoInputs.forEach { (k, v) -> payload.put(k, JSONObject().put("on", v.first.isChecked).put("perDay", number(v.second))) }
+            payload.put("likesPerDay", likesInput.text.toString().toIntOrNull() ?: -1)
+            saveSetting("auto", JSONObject().put("auto", payload))
+        }
+        // Switches save at once; numbers when the button is pressed, as a dialog can close mid-typing.
+        autoInputs.values.forEach { (toggle, _) -> toggle.setOnClickListener { saveAuto() } }
+        limitsPane.addView(styledButton("Save daily numbers", approveBg, approveBorder, approveText) { saveAuto() }, rowParams(10))
+        limitsPane.addView(limitsStatus, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        panes.add(limitsPane)
+        root.addView(limitsPane)
+
         showPane(0)
 
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
@@ -1536,10 +1610,10 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(16), dp(20), dp(8))
         }
         box.addView(label("Wi-Fi connection", 16f, textPrimary, bold = true))
-        box.addView(label("Swipe down in the app to connect automatically. A manual address is optional.", 13f, textSecondary))
+        box.addView(label("Swipe down to find PC Remote. Compare the code on both devices before approving on your PC.", 13f, textSecondary))
         val url = styledInput(
             initial = settings.server,
-            placeholder = "http://192.168.1.20:5000",
+            placeholder = "https://192.168.1.20:8770",
             description = "Server address",
             singleLine = true,
             type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
@@ -1976,7 +2050,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) })
         statusRow.addView(TextView(this).apply {
             text = when (rawStatus) {
-                "NEEDS_HUMAN" -> "Needs security check"
+                "NEEDS_HUMAN" -> "Needs you"
                 "STOPPED" -> "Not running"
                 "STARTING" -> "Starting…"
                 "BUSY" -> "Working"
@@ -2056,18 +2130,37 @@ class MainActivity : Activity() {
                 setPadding(dp(12), dp(10), dp(10), dp(10))
             }
             alertBox.addView(TextView(this).apply {
-                text = "Security check required"
+                text = item.optString("needs").ifBlank { "Security check required" }
+                maxLines = 3
+                ellipsize = TextUtils.TruncateAt.END
                 textSize = 13f
                 setTextColor(warnText)
                 setTypeface(null, Typeface.BOLD)
             }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             alertBox.addView(
-                compactButton("Open live view →", Color.parseColor("#4B3616"), warnBorder, warnText) {
+                compactButton("Live view →", Color.parseColor("#4B3616"), warnBorder, warnText) {
                     openAccount(username, ReviewTab.LIVE)
                 },
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) },
             )
+            alertBox.addView(
+                compactButton("It's sorted", approveBg, approveBorder, approveText) { resolveAccount(username) },
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) },
+            )
             box.addView(alertBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        }
+    }
+
+    /** Tells igbot the person dealt with what the account was waiting for; it checks, then carries on. */
+    private fun resolveAccount(username: String) {
+        val base = settings.server
+        agentOps.execute {
+            val res = runCatching { Api(this, base).json("/agents/resolve", "POST", JSONObject().put("username", username), timeout = 30000) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                res.onSuccess { if (!busy && account == null) refresh() }
+                    .onFailure { showBanner(it.message ?: "Couldn't resume @$username", BannerKind.ERROR) }
+            }
         }
     }
 
@@ -3147,17 +3240,15 @@ class MainActivity : Activity() {
         setLiveIndicator(accent, "Connecting to @$name…")
         showLiveOverlay("Connecting to @$name's browser…", loading = true)
 
-        val wsBase = when {
-            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
-            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
-            else -> "ws://$base"
-        }
-        val uri = URI("$wsBase/proxy/igbot/monitor/${Api.segment(name)}")
         val api = Api(this, base)
+        val headers = runCatching { api.authHeaders() }.getOrElse {
+            showLiveOverlay("Reconnect to PC Remote first.", loading = false)
+            return
+        }
         val socket = MonitorSocket(
-            uri = uri,
-            openSocket = { host, port, tls -> api.openLocalSocket(host, port, tls) },
-            headers = api.authHeaders(),
+            uri = api.monitorUri(name),
+            openSocket = { _, _, _ -> api.monitor() },
+            headers = headers,
             onOpen = {
                 runOnUiThread {
                     if (isDestroyed || token != liveGeneration) return@runOnUiThread

@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "pc-remote"
-include(":core", ":wear", ":mobile", ":igbot")
+include(":core", ":igbot")

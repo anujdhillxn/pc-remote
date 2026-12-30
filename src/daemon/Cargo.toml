@@ -5,12 +5,12 @@ edition = "2024"
 description = "Lightweight LAN daemon for controlling your Linux PC from phone and watch"
 
 [dependencies]
+base64 = "0.22"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 flate2 = "1"
 futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
-libc = "0.2"
 log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 ring = "0.17"

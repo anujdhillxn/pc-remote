@@ -1,149 +1,155 @@
-//! Device pairing and bearer-token authentication.
-//!
-//! `POST /pair` asks on the desktop via `notify-send --action` (or a custom prompter in tests),
-//! holding the request open up to `approval_timeout`. Approved devices get a 32-byte base64url token
-//! whose SHA-256 hash is stored in `devices.json` (`0600`). Denied IPs are cooled down for `deny_cooldown`.
+//! Enrollment is pinned HTTPS. The root-owned OpenSSH file is also the source of
+//! truth for proxy grants. Forwarded connections are NOT trusted just for being local.
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use ring::{
+    digest::{SHA256, digest},
+    rand::{SecureRandom, SystemRandom},
+};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+use tokio::{process::Command, sync::Mutex};
 
-use std::collections::{BTreeMap, HashMap};
-use std::future::Future;
-use std::io::Read;
-use std::net::IpAddr;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+const KEYS: &str = "/etc/pc-remote/authorized_keys";
+const HELPER: &str = "/usr/local/libexec/pc-remote-grant";
 
-use ring::digest::{SHA256, digest};
-use serde::{Deserialize, Serialize};
-use tokio::process::Command;
+// ssh-rsa, exponent 65537, positive 2048-bit modulus with its leading zero.
+const RSA_PREFIX: &[u8] = b"\0\0\0\x07ssh-rsa\0\0\0\x03\x01\0\x01\0\0\x01\x01\0";
 
-pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-pub type Ask = Box<dyn Fn(String, String) -> BoxFuture<bool> + Send + Sync>;
-
-pub fn is_local(ip: IpAddr) -> bool {
-    ip.to_canonical() == IpAddr::from([127, 0, 0, 1]) || (ip.is_loopback() && ip.is_ipv6())
-}
-
-pub fn bearer_token(authorization: Option<&str>) -> Option<&str> {
-    let auth = authorization?;
-    auth.get(..7)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("bearer "))
-        .map(|_| auth[7..].trim())
-}
-
-fn sha256_hex(input: &str) -> String {
-    let d = digest(&SHA256, input.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in d.as_ref() {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-fn base64url(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 63) as usize] as char);
-        }
-    }
-    out
-}
-
-fn new_token() -> String {
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .expect("random bytes");
-    base64url(&bytes)
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Device {
+#[derive(Deserialize)]
+pub struct Enrollment {
     pub name: String,
-    pub ip: String,
-    pub approved_at: u64,
+    pub scope: String,
+    pub key: String,
+    pub nonce: String,
 }
 
-pub struct DeviceRegistry {
-    path: PathBuf,
+fn access(scope: &str) -> Option<&'static str> {
+    match scope {
+        "igbot" => Some("igbot API (including account actions)"),
+        "saambha" => Some("Saambha (desktop commands)"),
+        "air-mouse" => Some("Air Mouse (pointer and buttons)"),
+        _ => None,
+    }
 }
 
-impl DeviceRegistry {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+impl Enrollment {
+    pub fn valid(&self) -> bool {
+        access(&self.scope).is_some()
+            && self.key.len() == 372
+            && STANDARD.decode(&self.key).is_ok_and(|b| {
+                b.len() == 279
+                    && b.starts_with(RSA_PREFIX)
+                    && b[RSA_PREFIX.len()] >= 128
+                    && b[278] & 1 == 1
+            })
+            && self.nonce.len() == 32
+            && self.nonce.bytes().all(|b| b.is_ascii_hexdigit())
+            && !self.name.trim().is_empty()
+            && self.name.len() <= 80
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" _-().".contains(&b))
     }
 
-    pub fn add(&self, name: &str, ip: &str) -> std::io::Result<String> {
-        let token = new_token();
-        let mut devices = self.load();
-        let approved_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        devices.insert(
-            sha256_hex(&token),
-            Device {
-                name: name.into(),
-                ip: ip.into(),
-                approved_at,
-            },
+    fn code(&self) -> String {
+        let message = format!("pc-remote-v1:{}:{}:{}", self.scope, self.key, self.nonce);
+        let hash = digest(&SHA256, message.as_bytes());
+        let number = u32::from_be_bytes(hash.as_ref()[..4].try_into().unwrap());
+        format!("{:06}", number % 1_000_000)
+    }
+
+    async fn approve(&self, ip: &str, token_hash: &str) -> bool {
+        let Some(access) = access(&self.scope) else {
+            return false;
+        };
+        let message = format!(
+            "{} ({ip}) requests:\n{access}\n\nCode: {}\n\nOnly allow if the code matches your device. Administrator authentication follows.",
+            self.name,
+            self.code()
         );
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let mut prompt = Command::new("/usr/bin/zenity");
+        prompt.args([
+            "--question",
+            "--no-markup",
+            "--default-cancel",
+            "--title=PC Remote pairing",
+            "--ok-label=Allow",
+            "--cancel-label=Deny",
+            "--timeout=60",
+            "--text",
+            &message,
+        ]);
+        if !success(prompt, 62).await {
+            return false;
         }
-        std::fs::write(
-            &self.path,
-            serde_json::to_string_pretty(&devices).expect("devices as JSON"),
-        )?;
-        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(token)
-    }
-
-    pub fn is_valid(&self, token: Option<&str>) -> bool {
-        token.is_some_and(|t| !t.is_empty() && self.load().contains_key(&sha256_hex(t)))
-    }
-
-    fn load(&self) -> BTreeMap<String, Device> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        let mut grant = Command::new("/usr/bin/pkexec");
+        grant.args([
+            "--disable-internal-agent",
+            HELPER,
+            &self.scope,
+            &self.key,
+            token_hash,
+        ]);
+        success(grant, 60).await
     }
 }
 
-/// Prompts the desktop user with a `zenity` Allow / Deny dialog.
-/// Killing the future (e.g. client disconnect) kills `zenity` and closes the dialog.
-pub fn notify_send_prompt(timeout: Duration) -> Ask {
-    Box::new(move |ip, name| {
-        Box::pin(async move {
-            let secs = timeout.as_secs().max(1).to_string();
-            let child = Command::new("zenity")
-                .args([
-                    "--question",
-                    "--title=pc-remote",
-                    &format!("--text={name} ({ip}) wants to connect"),
-                    "--ok-label=Allow",
-                    "--cancel-label=Deny",
-                    &format!("--timeout={secs}"),
-                ])
-                .kill_on_drop(true)
-                .status();
-            matches!(tokio::time::timeout(timeout + Duration::from_secs(2), child).await, Ok(Ok(s)) if s.success())
+async fn success(mut command: Command, seconds: u64) -> bool {
+    matches!(tokio::time::timeout(Duration::from_secs(seconds),
+        command.kill_on_drop(true).status()).await, Ok(Ok(s)) if s.success())
+}
+
+fn hash(token: &str) -> String {
+    URL_SAFE_NO_PAD.encode(digest(&SHA256, token.as_bytes()).as_ref())
+}
+
+fn permits(keys: &str, token: &str, path: &str) -> bool {
+    if token.len() != 43 {
+        return false;
+    }
+    let expected = hash(token);
+    keys.lines()
+        .filter(|line| line.starts_with("restrict,"))
+        .any(|line| {
+            let Some(("pc-remote", rest)) = line
+                .split_ascii_whitespace()
+                .last()
+                .and_then(|v| v.split_once(':'))
+            else {
+                return false;
+            };
+            let Some((scope, actual)) = rest.split_once(':') else {
+                return false;
+            };
+            if actual != expected {
+                return false;
+            }
+            access(scope).is_some()
+                && (path == "/status"
+                    || path
+                        .strip_prefix("/proxy/")
+                        .and_then(|p| p.split('/').next())
+                        == Some(scope))
         })
-    })
+}
+
+pub async fn authorized(header: Option<&str>, path: &str) -> bool {
+    let Some((scheme, token)) = header.and_then(|h| h.split_once(' ')) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return false;
+    }
+    tokio::fs::read_to_string(KEYS)
+        .await
+        .is_ok_and(|keys| permits(&keys, token, path))
 }
 
 #[derive(Debug, PartialEq)]
@@ -152,59 +158,28 @@ pub enum Refused {
     Denied,
 }
 
-struct WaitingGuard(Arc<Mutex<bool>>);
-impl Drop for WaitingGuard {
-    fn drop(&mut self) {
-        *self.0.lock().unwrap() = false;
-    }
-}
-
+#[derive(Default)]
 pub struct Pairing {
-    registry: DeviceRegistry,
-    ask: Ask,
-    deny_cooldown: Duration,
-    waiting: Arc<Mutex<bool>>,
-    denied: Mutex<HashMap<String, Instant>>,
+    cooldown: Mutex<HashMap<String, Instant>>,
 }
 
 impl Pairing {
-    pub fn new(registry: DeviceRegistry, ask: Ask, deny_cooldown: Duration) -> Self {
-        Self {
-            registry,
-            ask,
-            deny_cooldown,
-            waiting: Arc::new(Mutex::new(false)),
-            denied: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn is_valid(&self, token: Option<&str>) -> bool {
-        self.registry.is_valid(token)
-    }
-
-    pub async fn request(&self, ip: &str, name: &str) -> Result<String, Refused> {
-        if let Some(until) = self.denied.lock().unwrap().get(ip).copied()
-            && Instant::now() < until
-        {
+    pub async fn request(&self, ip: &str, body: &Enrollment) -> Result<String, Refused> {
+        let mut denied = self.cooldown.try_lock().map_err(|_| Refused::Busy)?;
+        denied.retain(|_, until| *until > Instant::now());
+        if denied.contains_key(ip) || !body.valid() {
             return Err(Refused::Denied);
         }
-        {
-            let mut waiting = self.waiting.lock().unwrap();
-            if *waiting {
-                return Err(Refused::Busy);
-            }
-            *waiting = true;
-        }
-        let _guard = WaitingGuard(self.waiting.clone());
-        let device_name = if name.is_empty() { "Unknown device" } else { name };
-        let allowed = (self.ask)(ip.to_string(), device_name.to_string()).await;
-        if allowed {
-            self.registry.add(device_name, ip).map_err(|_| Refused::Denied)
+        let mut bytes = [0; 32];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| Refused::Denied)?;
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        denied.insert(ip.to_owned(), Instant::now() + Duration::from_secs(300));
+        if body.approve(ip, &hash(&token)).await {
+            denied.remove(ip);
+            Ok(token)
         } else {
-            self.denied
-                .lock()
-                .unwrap()
-                .insert(ip.to_string(), Instant::now() + self.deny_cooldown);
             Err(Refused::Denied)
         }
     }
@@ -215,40 +190,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_approves_and_validates_tokens() {
-        let dir = std::env::temp_dir().join(format!("pc-remote-auth-{}", std::process::id()));
-        let path = dir.join("devices.json");
-        let reg = DeviceRegistry::new(path);
-        let token = reg.add("Phone", "192.168.1.5").unwrap();
-        assert!(reg.is_valid(Some(&token)));
-        assert!(!reg.is_valid(Some("wrong")));
-        assert!(!reg.is_valid(None));
-        let _ = std::fs::remove_dir_all(dir);
+    fn scoped_routes_require_current_grants() {
+        let token = "A".repeat(43);
+        let record = |scope| {
+            format!(
+                "restrict,port-forwarding ssh-rsa ... pc-remote:{scope}:{}",
+                hash(&token)
+            )
+        };
+        let igbot = record("igbot");
+        for (scope, path) in [
+            ("igbot", "/proxy/igbot/accounts"),
+            ("air-mouse", "/proxy/air-mouse/mouse"),
+            ("saambha", "/proxy/saambha/commands"),
+        ] {
+            let grant = record(scope);
+            assert!(permits(&grant, &token, "/status"));
+            assert!(permits(&grant, &token, path));
+            assert!(!permits(&grant, &token, "/mouse"));
+            assert!(!permits(&grant, &token, &format!("/proxy/{scope}x")));
+            for other in ["control", "igbot", "air-mouse", "saambha"] {
+                assert_eq!(permits(&record(other), &token, path), scope == other);
+            }
+        }
+        assert!(permits(&igbot, &token, "/proxy/igbot/monitor/demo"));
+        assert!(!permits(&record("control"), &token, "/status"));
+        for keys in ["", &record("other"), &format!("# {igbot}")] {
+            assert!(!permits(keys, &token, "/status"));
+        }
+        assert!(!permits(&igbot, &"B".repeat(43), "/status"));
+        assert!(!permits(&igbot, "", "/status"));
     }
 
     #[test]
-    fn bearer_token_is_case_insensitive() {
-        assert_eq!(bearer_token(Some("Bearer abc123")), Some("abc123"));
-        assert_eq!(bearer_token(Some("bearer  xyz ")), Some("xyz"));
-        assert_eq!(bearer_token(Some("Basic foo")), None);
-    }
-
-    #[tokio::test]
-    async fn pairing_approves_and_cools_down_denied_ips() {
-        let dir = std::env::temp_dir().join(format!("pc-remote-pair-{}", std::process::id()));
-        let reg = DeviceRegistry::new(dir.join("devices.json"));
-        let pairing = Pairing::new(
-            reg,
-            Box::new(|_ip, name| Box::pin(async move { name == "Phone" })),
-            Duration::from_secs(60),
-        );
-
-        let token = pairing.request("192.168.1.2", "Phone").await.unwrap();
-        assert!(pairing.is_valid(Some(&token)));
-
-        assert_eq!(pairing.request("192.168.1.9", "Stranger").await, Err(Refused::Denied));
-        // Cooldown refuses immediately even with an allowed name from the same IP.
-        assert_eq!(pairing.request("192.168.1.9", "Phone").await, Err(Refused::Denied));
-        let _ = std::fs::remove_dir_all(dir);
+    fn enrollment_validates_inputs_and_binds_code() {
+        let mut e = Enrollment {
+            name: "Phone".into(),
+            scope: "igbot".into(),
+            key: "public".into(),
+            nonce: "1".repeat(32),
+        };
+        assert_eq!(e.code(), "750821");
+        assert!(!e.valid());
+        let mut key = vec![0u8; 279];
+        key[..RSA_PREFIX.len()].copy_from_slice(RSA_PREFIX);
+        key[RSA_PREFIX.len()] = 128;
+        key[278] = 1;
+        e.key = STANDARD.encode(key);
+        assert!(e.valid());
+        let code = e.code();
+        e.scope = "air-mouse".into();
+        assert!(e.valid());
+        assert_ne!(e.code(), code);
+        e.name = "Fake\nAllow".into();
+        assert!(!e.valid());
+        e.name = "Watch".into();
+        e.scope = "all".into();
+        assert!(!e.valid());
     }
 }

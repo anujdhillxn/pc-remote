@@ -34,10 +34,16 @@ object ReviewTabs {
         "content" to "Find posts",
         "comments" to "Draft comments",
         "follows" to "Find accounts",
-        "likes" to "Like posts",
         "post" to "Post carousel",
         "postComments" to "Post comments",
     )
+
+    val LIMITS: List<Pair<String, String>> = listOf(
+        "content" to "Posts waiting",
+        "comments" to "Comments waiting",
+        "follows" to "Accounts waiting",
+    )
+    val AUTO: List<Pair<String, String>> = listOf("post" to "Auto post", "postComments" to "Auto comment")
 
     private val nextFmt = DateTimeFormatter.ofPattern("EEE HH:mm", Locale.getDefault())
     private val stampFmt = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.getDefault())

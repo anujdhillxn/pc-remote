@@ -1,0 +1,11 @@
+[Unit]
+Description=pc-remote mobile SSH (Wi-Fi only)
+
+[Socket]
+ListenStream=0.0.0.0:2222
+BindToDevice=@WIFI@
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

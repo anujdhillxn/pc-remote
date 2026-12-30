@@ -5,7 +5,6 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::Json;
 use axum::body::{Body, to_bytes};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message as AxumMsg, WebSocket, WebSocketUpgrade};
@@ -15,7 +14,6 @@ use axum::response::{IntoResponse, Response};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 
 use crate::AppState;
@@ -32,11 +30,6 @@ pub fn load_map(path: &Path) -> Result<ProxyMap, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(format!("can't read {}: {e}", path.display())),
     }
-}
-
-pub async fn list_services(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let names: Vec<&String> = state.proxies.keys().collect();
-    Json(json!({ "services": names }))
 }
 
 pub async fn forward_root(
@@ -87,6 +80,19 @@ async fn forward_service(
     let Some(base) = state.proxies.get(service) else {
         return (StatusCode::NOT_FOUND, format!("unknown service: {service}")).into_response();
     };
+    // Local WebSocket services need not open a TCP port. The socket comes
+    // exclusively from desktop configuration, never from the request path.
+    if let Some(socket) = base.strip_prefix("unix-ws:") {
+        let Some(upgrade) = ws else {
+            return StatusCode::UPGRADE_REQUIRED.into_response();
+        };
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let url = upstream_url("ws://localhost", path, req.uri().query());
+        let path = std::path::PathBuf::from(dir).join(socket);
+        return unix_ws(upgrade, path, url).await;
+    }
     let url = upstream_url(base, path, req.uri().query());
     if let Some(upgrade) = ws {
         let ws_url = to_ws_url(&url);
@@ -95,11 +101,28 @@ async fn forward_service(
     forward_http(&state.client, &url, req).await
 }
 
+async fn unix_ws(upgrade: WebSocketUpgrade, path: std::path::PathBuf, url: String) -> Response {
+    let Ok(stream) = tokio::net::UnixStream::connect(path).await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let Ok((upstream, _)) = tokio_tungstenite::client_async(url, stream).await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    upgrade.on_upgrade(move |client| relay(client, upstream))
+}
+
 async fn bridge_ws(client: WebSocket, ws_url: String) {
     let Ok((upstream, _)) = tokio_tungstenite::connect_async(&ws_url).await else {
         log::warn!("PROXY WS: failed to connect to {ws_url}");
         return;
     };
+    relay(client, upstream).await;
+}
+
+async fn relay<S>(client: WebSocket, upstream: tokio_tungstenite::WebSocketStream<S>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin,
+{
     let (mut c_tx, mut c_rx) = client.split();
     let (mut u_tx, mut u_rx) = upstream.split();
 
@@ -124,7 +147,12 @@ async fn bridge_ws(client: WebSocket, ws_url: String) {
                 TungMsg::Binary(b) => AxumMsg::Binary(b),
                 TungMsg::Ping(p) => AxumMsg::Ping(p),
                 TungMsg::Pong(p) => AxumMsg::Pong(p),
-                TungMsg::Close(_) => break,
+                TungMsg::Close(frame) => {
+                    AxumMsg::Close(frame.map(|f| axum::extract::ws::CloseFrame {
+                        code: f.code.into(),
+                        reason: f.reason.to_string().into(),
+                    }))
+                }
                 TungMsg::Frame(_) => continue,
             };
             if c_tx.send(mapped).await.is_err() {
@@ -173,7 +201,9 @@ async fn forward_http(client: &reqwest::Client, url: &str, req: Request) -> Resp
     let headers = resp.headers().clone();
     let bytes = match resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return (StatusCode::BAD_GATEWAY, format!("upstream read error: {e}")).into_response(),
+        Err(e) => {
+            return (StatusCode::BAD_GATEWAY, format!("upstream read error: {e}")).into_response();
+        }
     };
 
     let already_encoded = headers.contains_key(header::CONTENT_ENCODING);
@@ -185,7 +215,8 @@ async fn forward_http(client: &reqwest::Client, url: &str, req: Request) -> Resp
         || content_type.starts_with("text/")
         || content_type.starts_with("application/javascript");
 
-    let (payload, gzipped) = if wants_gzip && !already_encoded && compressible && bytes.len() > 1024 {
+    let (payload, gzipped) = if wants_gzip && !already_encoded && compressible && bytes.len() > 1024
+    {
         let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
         if enc.write_all(&bytes).is_ok()
             && let Ok(compressed) = enc.finish()
@@ -238,15 +269,77 @@ mod tests {
         )
         .unwrap();
         let map = load_map(&path).unwrap();
-        assert_eq!(map.get("saambha").map(String::as_str), Some("https://127.0.0.1:8765"));
-        assert_eq!(map.get("igbot").map(String::as_str), Some("http://127.0.0.1:5000"));
+        assert_eq!(
+            map.get("saambha").map(String::as_str),
+            Some("https://127.0.0.1:8765")
+        );
+        assert_eq!(
+            map.get("igbot").map(String::as_str),
+            Some("http://127.0.0.1:5000")
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn unix_socket_upstream_exchanges_websocket_messages() {
+        use axum::{Router, routing::get};
+        use tokio::net::{TcpListener, UnixListener};
+        let path = std::env::temp_dir().join(format!("pc-remote-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let service = Router::new().route(
+            "/input",
+            get(|upgrade: WebSocketUpgrade| async move {
+                upgrade.on_upgrade(|mut socket| async move {
+                    let frame = socket.recv().await.unwrap().unwrap();
+                    socket.send(frame).await.unwrap();
+                })
+            }),
+        );
+        let server = tokio::spawn(axum::serve(listener, service).into_future());
+        let socket_path = path.clone();
+        let proxy = Router::new().route(
+            "/proxy/demo/input",
+            get(move |upgrade| {
+                unix_ws(
+                    upgrade,
+                    socket_path,
+                    upstream_url("ws://localhost", "input", None),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let gateway = tokio::spawn(axum::serve(listener, proxy).into_future());
+        let exchange = async {
+            let (mut client, _) =
+                tokio_tungstenite::connect_async(format!("ws://{addr}/proxy/demo/input"))
+                    .await
+                    .unwrap();
+            let event = TungMsg::Text("event".into());
+            client.send(event.clone()).await.unwrap();
+            assert_eq!(client.next().await.unwrap().unwrap(), event);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), exchange)
+            .await
+            .unwrap();
+        gateway.abort();
+        server.abort();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn upstream_and_ws_urls_format_cleanly() {
-        assert_eq!(upstream_url("http://127.0.0.1:5000/", "monitor", Some("a=1")), "http://127.0.0.1:5000/monitor?a=1");
-        assert_eq!(to_ws_url("http://127.0.0.1:5000/ws"), "ws://127.0.0.1:5000/ws");
-        assert_eq!(to_ws_url("https://127.0.0.1:8765/ws"), "wss://127.0.0.1:8765/ws");
+        assert_eq!(
+            upstream_url("http://127.0.0.1:5000/", "monitor", Some("a=1")),
+            "http://127.0.0.1:5000/monitor?a=1"
+        );
+        assert_eq!(
+            to_ws_url("http://127.0.0.1:5000/ws"),
+            "ws://127.0.0.1:5000/ws"
+        );
+        assert_eq!(
+            to_ws_url("https://127.0.0.1:8765/ws"),
+            "wss://127.0.0.1:8765/ws"
+        );
     }
 }

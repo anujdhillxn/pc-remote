@@ -22,6 +22,8 @@ pub fn tls(cert_file: &Path, key_file: &Path) -> Result<TlsAcceptor, String> {
     let certs = CertificateDer::pem_file_iter(cert_file).and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|e| format!("Can't read the certificate {}: {e}", cert_file.display()))?;
     let key = PrivateKeyDer::from_pem_file(key_file).map_err(|e| format!("Can't read the key {}: {e}", key_file.display()))?;
+    // This build enables only the rustls ring provider.
+    #[allow(deprecated)]
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

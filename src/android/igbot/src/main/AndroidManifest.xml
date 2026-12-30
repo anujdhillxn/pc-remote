@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:label="igbot" android:theme="@style/AppTheme"
         android:icon="@drawable/ic_inbox" android:allowBackup="false"
-        android:usesCleartextTraffic="true" android:supportsRtl="true">
+        android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
