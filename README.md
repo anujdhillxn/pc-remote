@@ -2,9 +2,9 @@
 
 PC Remote owns discovery, pairing, permissions, SSH and the HTTP/WebSocket
 gateway. It does not implement desktop commands or inject pointer events.
-The Android library in `src/android/core` is consumed by the local igbot app
-and by the Android builds in `air-mouse/src/android` and `saambha/src/android`.
-Both use Gradle composite builds, not copied sources or a published AAR:
+The only Android module here is the library in `src/android/core`.
+The clients in `igbot/android`, `air-mouse/src/android` and `saambha/src/android`
+use Gradle composite builds, not copied sources or a published AAR:
 `implementation("com.pcremote:core:local")` resolves to this build's `:core`.
 The app chooses a service with `PcRemote.forService(context, service)`.
 Each app packages the public discovery CA from `PC_REMOTE_CA_FILE` or
@@ -41,7 +41,7 @@ Each app packages the public discovery CA from `PC_REMOTE_CA_FILE` or
 Upgrade the daemon, grant helper and clients together. The split gateway does
 not accept the combined `control` permission. Schedule downtime; do not run the
 fresh SSH installer again. Keep the existing CA and host keys. Back up the
-installed binaries and configuration, build all three repositories, install
+installed binaries and configuration, build PC Remote, Air Mouse and Saambha, install
 the Air Mouse user service (see that repo), and add its mapping below.
 Update the root-owned helper with
 `sudo install -o root -g root -m 0755 scripts/ssh/pc-remote-grant /usr/local/libexec/pc-remote-grant`.
@@ -97,8 +97,8 @@ systemctl --user enable pc-remote.service
 systemctl --user restart pc-remote.service
 ```
 
-Install igbot from `src/android/igbot/build/outputs/apk/debug/` and the other APKs from their repos
-on the appropriate devices. Launch each app on the same Wi-Fi to pair it.
+Build and install each app from its own repository (see the client paths above).
+Launch each app on the same Wi-Fi to pair it.
 Test the mouse, voice commands, inbox, and live view before removing old builds.
 
 ## Revocation and tests
