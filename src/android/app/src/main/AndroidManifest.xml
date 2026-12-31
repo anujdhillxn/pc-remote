@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- To list the installed apps that declare a com.pcremote.PORT, whatever they are. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:icon="@drawable/ic_pc_remote"
+        android:label="PC Remote"
+        android:theme="@style/PcRemote">
+
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Checks its callers' signature itself, so the order the apps are installed in doesn't matter. -->
+        <service android:name=".TunnelService" android:exported="true" tools:ignore="ExportedService" />
+    </application>
+</manifest>

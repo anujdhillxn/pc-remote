@@ -9,7 +9,7 @@ cd "$1"
 if [ ! -f ca.pem ] || [ ! -f ca-key.pem ]; then
     echo "Generating local CA..."
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-        -keyout ca-key.pem -out ca.pem -subj "/CN=saambha local CA" \
+        -keyout ca-key.pem -out ca.pem -subj "/CN=PC Remote local CA" \
         -addext "basicConstraints=critical,CA:TRUE" \
         -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
 fi

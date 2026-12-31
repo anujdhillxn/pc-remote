@@ -3,4 +3,3 @@ target/
 build/
 local.properties
 *.pem
-devices.json

@@ -1,15 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />  <!-- the mouse's Wi-Fi and screen locks -->
 
-    <application>
-        <activity
-            android:name=".MouseActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:theme="@style/Saambha.Mouse" />
-    </application>
+    <queries>
+        <package android:name="com.pcremote" />
+    </queries>
+
+    <application android:allowBackup="false" android:networkSecurityConfig="@xml/pc_remote_network" />
 </manifest>

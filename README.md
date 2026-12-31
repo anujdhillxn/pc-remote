@@ -1,46 +1,116 @@
-# pc-remote
+# PC Remote
 
-Lightweight LAN daemon and Android / Wear OS apps for controlling your Linux desktop over local Wi-Fi.
+PC Remote gives apps on your phone or watch SSH access to services on your
+desktop's loopback. It finds the desktop on Wi-Fi and pairs each **device** once,
+for a list of ports. What runs on a port, its protocol and its own access checks
+belong to the app that uses it.
 
-## What's in it
+| Part | What it does |
+| --- | --- |
+| `src/daemon` | Answers discovery and pairing requests on the desktop |
+| `scripts/ssh` | The SSH endpoint, and the root helper that records approved devices |
+| `src/android/app` | The PC Remote app: holds the device's key and decides which app gets which port |
+| `src/android/core` | The library other apps use to ask it for a connection |
 
-- **`src/daemon/`** — headless Rust daemon over HTTPS/TLS (`:8770`):
-  - **Pairing & auth:** `GET /discover` for LAN scan, blocking `POST /pair` with a desktop `zenity` Allow / Deny dialog, SHA-256 bearer tokens in `~/.local/share/pc-remote/devices.json` (`0600`), and a 5-minute deny cooldown.
-  - **Air mouse (`/mouse`):** virtual `uinput` mouse driven over WebSocket with separate button press/release for dragging and automatic button release on disconnect.
-  - **Generic localhost proxy (`/services`, `/proxy/{service}/*`):** forwards HTTP (with `gzip` compression) and WebSockets to any local service listed in `~/.local/share/pc-remote/services.json`:
-    ```json
-    {
-      "saambha": "https://127.0.0.1:8765",
-      "igbot": "http://127.0.0.1:5000"
-    }
-    ```
-    Local services stay bound to `127.0.0.1` with no LAN exposure of their own.
+## Using it from an app
 
-- **`src/android/`** — Android and Wear OS modules (all pinning `pc-remote`'s local CA):
-  - `core/` — LAN discovery, TLS pairing, gyroscope air mouse (`AirMouse`, `Wheel`), and shared API client.
-  - `mobile/` — phone air mouse + voice/command trigger (with system accent colors and Quick Settings tile).
-  - `wear/` — Wear OS air mouse + crown scroll, Material 3 tile, and watch-face complication.
-  - `igbot/` — mobile review inbox, reel playback, notifications, and live browser view over `/proxy/igbot/*`.
+Include `src/android` as a Gradle composite build and depend on
+`com.pcremote:core:local`. Declare the port in the app's manifest:
 
-## Quick start
-
-```bash
-# 1. Generate local TLS certs and configure upstream services
-mkdir -p ~/.local/share/pc-remote
-./scripts/gen_certs.sh ~/.local/share/pc-remote
-
-# 2. Build and install the daemon as a systemd user service
-cd src/daemon && cargo build --release
-ln -sf "$PWD/target/release/pc-remote" ~/.local/bin/pc-remote
-cp ../../pc-remote.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now pc-remote.service
+```xml
+<meta-data android:name="com.pcremote.PORT" android:value="12345" />
 ```
 
-### Build Android / Wear APKs
-
-```bash
-cd src/android
-./gradlew :mobile:assembleDebug :wear:assembleDebug :igbot:assembleDebug
+```kotlin
+val session = PcRemote.forPort(context, 12345).session
+session.connect { code -> show(code) }           // finds the desktop, pairs if needed
+session.withTunnel { sockets -> /* a SocketFactory, e.g. for OkHttp */ }
+val tunnel = session.openTunnel()                // for a connection that lasts
 ```
 
-Install the APK you want with `adb install -r` (e.g. `mobile/build/outputs/apk/debug/mobile-debug.apk`), open it on the same Wi-Fi, and click **Allow** on the desktop prompt.
+Connect to `127.0.0.1:12345` through those sockets, and give OkHttp an empty
+connection pool.
+
+## Connection and access
+
+1. The PC Remote app tries the desktop's last address, then Avahi
+   (`_pc-remote._tcp`), then the local IPv4 subnet. Only a desktop trusted by the CA
+   bundled in the APK can answer (HTTPS port 8770). Keep the CA private key private.
+2. The app generates an Android Keystore key for the device and asks for the ports of
+   every installed app that needs one. Compare the six digits on **both** screens, and
+   the ports. Clicking Allow opens the desktop's Polkit administrator prompt. Neither
+   the daemon nor the phone collects the administrator password. A denied request has a
+   five-minute cooldown for that IP. The desktop refuses to pair on a network that isn't
+   in its list (see below); paired devices connect on any network they share with it.
+3. A root-owned helper writes the key, its ports and the device's name to
+   `/etc/pc-remote/authorized_keys`. Pairing again replaces the device's ports, and
+   needs fresh approval. So does an app installed later with a new port.
+4. The app pins the SSH host key it got while pairing and reconnects with SSH alone, to
+   the dedicated `pc-remote` account on Wi-Fi port 2222. There is no shell or SFTP.
+
+The desktop only knows devices: OpenSSH enforces each one's ports. The PC Remote app
+decides within the device. It serves only apps signed with its own key, which Android
+vouches for, gives each the port it declares, and can turn any of them off. The name a
+device gives while pairing isn't verified, so approve only a request you just started.
+
+## Build and deploy
+
+From the repository root:
+
+```sh
+dir="$HOME/.local/share/pc-remote"
+mkdir -p "$dir"
+./scripts/gen_certs.sh "$dir"
+# Build separately from the running binary.
+(cd src/daemon && cargo build --release --locked --target-dir target/ssh-stage)
+(cd src/android && ./gradlew testMobileDebugUnitTest :core:testDebugUnitTest assembleDebug)
+```
+
+**Review before running**: `scripts/ssh/install.sh` is for a fresh Pop!_OS/Ubuntu
+machine without an SSH server. It needs Avahi, zenity, pkexec and an active desktop
+Polkit agent. It masks the distro's general SSH service and socket, installs
+OpenSSH, creates a dedicated system user and host key, installs the Polkit policy
+and helper, activates the Wi-Fi socket and advertises discovery. It refuses an
+existing SSH installation; integrate the files manually on such systems.
+Use your actual Wi-Fi interface instead of `wlo1`. The setup requires sudo;
+normal pairing uses Polkit.
+
+```sh
+./scripts/ssh/install.sh wlo1
+mkdir -p ~/.local/bin ~/.config/systemd/user
+ln -sfn "$PWD/src/daemon/target/ssh-stage/release/pc-remote" ~/.local/bin/pc-remote
+cp pc-remote.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable pc-remote.service
+systemctl --user restart pc-remote.service
+```
+
+The build puts the public CA from `~/.local/share/pc-remote/ca.pem`, or
+`PC_REMOTE_CA_FILE`, in the PC Remote app. Install it from
+`src/android/app/build/outputs/apk/{mobile,wear}/debug/`, then the apps that use it,
+signed with the same key. Allow your Wi-Fi (see below), open PC Remote on it and tap Pair.
+
+## Networks to pair on
+
+`pc-remote allow "<Wi-Fi name>"` lets new devices pair on a network saved in
+NetworkManager. The list starts empty. It's `~/.local/share/pc-remote/networks`; delete a
+line to take one off. It goes by the saved connection, password included, so another
+network with the same name doesn't count.
+
+## Revocation and tests
+
+List fingerprints with `ssh-keygen -lf /etc/pc-remote/authorized_keys`. To revoke
+one, use `pkexec /usr/local/libexec/pc-remote-grant revoke SHA256:…` with its full
+fingerprint. Connections already open stay open until
+`sudo systemctl stop 'pc-remote-ssh@*.service'`. To stop remote SSH access entirely:
+
+```sh
+sudo systemctl disable --now pc-remote-ssh.socket
+sudo systemctl stop 'pc-remote-ssh@*.service'
+```
+
+Run `cargo test --locked` under `src/daemon`, `python3 scripts/ssh/test_grant.py`
+from the root, and `./gradlew testMobileDebugUnitTest :core:testDebugUnitTest` under `src/android`.
+For the SSH integration test set `PC_TEST_PYTHON` to a Python interpreter with
+`asyncssh` installed; it runs a synthetic loopback-only SSH server, not the
+desktop or actual phone. Without it the integration test is skipped.

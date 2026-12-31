@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -I
+"""Polkit entry point. Only root can change grants. Never accept a path or SSH options."""
+import base64
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+DIRECTORY = Path('/etc/pc-remote')
+PREFIX = bytes.fromhex('00000007 7373682d727361 00000003 010001 00000101 00')
+
+
+def record(ports, key, name):
+    if not re.fullmatch(r'[1-9][0-9]{3,4}(,[1-9][0-9]{3,4}){0,15}', ports):
+        raise ValueError('invalid loopback ports')
+    if not all(1024 <= int(port) <= 65535 for port in ports.split(',')):
+        raise ValueError('invalid loopback port')
+    if not re.fullmatch(r'[A-Za-z0-9_().-][A-Za-z0-9 _().-]{0,79}', name):
+        raise ValueError('invalid device name')
+    if not re.fullmatch(r'[A-Za-z0-9+/]{372}', key):
+        raise ValueError('invalid key')
+    blob = base64.b64decode(key, validate=True)
+    if not blob.startswith(PREFIX) or blob[len(PREFIX)] < 128 or not blob[-1] & 1:
+        raise ValueError('expected a 2048-bit RSA key with exponent 65537')
+    allowed = ','.join(f'permitopen="127.0.0.1:{port}"' for port in ports.split(','))
+    return f'restrict,port-forwarding,{allowed},command="/bin/false" ssh-rsa {key} {name}'
+
+
+def fingerprint(line):
+    blob = base64.b64decode(line.split()[2], validate=True)
+    return 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+
+
+def update(directory, args):
+    path = directory / 'authorized_keys'
+    with (directory / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines = path.read_text('ascii').splitlines()
+        if len(args) == 3:
+            new = record(*args)
+            lines = [line for line in lines if fingerprint(line) != fingerprint(new)]
+            lines.append(new)
+        elif len(args) == 2 and args[0] == 'revoke':
+            kept = [line for line in lines if fingerprint(line) != args[1]]
+            if len(kept) == len(lines):
+                raise ValueError('unknown fingerprint')
+            lines = kept
+        else:
+            raise ValueError('expected ports, SSH public key and device name, or revoke SHA256:…')
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+            for line in lines:
+                tmp.write((line + '\n').encode('ascii'))
+            tmp.flush()
+            os.fchmod(tmp.fileno(), 0o644)
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+
+
+if __name__ == '__main__':
+    if os.geteuid() != 0:
+        sys.exit('Administrator authentication required')
+    try:
+        update(DIRECTORY, sys.argv[1:])
+    except (OSError, ValueError, IndexError) as error:
+        sys.exit(str(error))

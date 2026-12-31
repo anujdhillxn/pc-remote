@@ -1,0 +1,10 @@
+[Unit]
+Description=pc-remote forwarding-only SSH connection
+
+[Service]
+ExecStart=/usr/sbin/sshd -i -e -f /etc/pc-remote/sshd_config
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755

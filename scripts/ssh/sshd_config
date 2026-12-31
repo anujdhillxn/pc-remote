@@ -1,0 +1,25 @@
+# Only inherited Wi-Fi sockets (-i). No shell, subsystem or arbitrary forwarding.
+Port 2222
+HostKey /etc/pc-remote/host_key
+AllowUsers pc-remote@192.168.0.0/16 pc-remote@10.0.0.0/8 pc-remote@172.16.0.0/12
+PermitRootLogin no
+UsePAM yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile /etc/pc-remote/authorized_keys
+MaxSessions 0
+PermitTTY no
+PermitUserRC no
+AllowTcpForwarding local
+AllowStreamLocalForwarding no
+# Per-key permitopen narrows this to the approved ports.
+PermitOpen 127.0.0.1:*
+PermitListen none
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+LoginGraceTime 20
+ClientAliveInterval 30
+ClientAliveCountMax 2
