@@ -14,8 +14,8 @@ class SshTransportTest {
     }
 
     @Test fun verificationMatchesDesktop() {
-        assertEquals("389226", verificationCode(listOf(5000, 12345), "public", "1".repeat(32)))
-        assertNotEquals("389226", verificationCode(listOf(5000), "public", "1".repeat(32)))
+        assertEquals("854281", verificationCode(listOf(5000, 12345), "public", "1".repeat(32)))
+        assertNotEquals("854281", verificationCode(listOf(5000), "public", "1".repeat(32)))
         assertEquals(372, identity().encoded.length)
     }
 

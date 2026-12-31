@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 internal fun verificationCode(ports: Collection<Int>, key: String, nonce: String): String {
-    val message = "pc-remote-v2:${ports.joinToString(",")}:$key:$nonce"
+    val message = "pc-remote:${ports.joinToString(",")}:$key:$nonce"
     val digest = MessageDigest.getInstance("SHA-256").digest(message.toByteArray())
     return (ByteBuffer.wrap(digest).int.toUInt() % 1_000_000u).toString().padStart(6, '0')
 }

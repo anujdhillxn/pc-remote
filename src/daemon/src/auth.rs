@@ -51,7 +51,7 @@ impl Enrollment {
 
     fn code(&self) -> String {
         let message = format!(
-            "pc-remote-v2:{}:{}:{}",
+            "pc-remote:{}:{}:{}",
             self.ports(","),
             self.key,
             self.nonce
@@ -149,7 +149,7 @@ pub mod tests {
             key: "public".into(),
             nonce: "1".repeat(32),
         };
-        assert_eq!(e.code(), "389226");
+        assert_eq!(e.code(), "854281");
         assert!(!e.valid());
         e.key = key();
         assert!(e.valid());

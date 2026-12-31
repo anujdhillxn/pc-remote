@@ -53,29 +53,9 @@ decides within the device. It serves only apps signed with its own key, which An
 vouches for, gives each the port it declares, and can turn any of them off. The name a
 device gives while pairing isn't verified, so approve only a request you just started.
 
-## Upgrading from the gateway
-
-Earlier versions relayed HTTP through the daemon (`services.json`, bearer tokens,
-port 8771) and paired each app. The two don't mix: upgrade the daemon, the files below
-and every app together, install the PC Remote app on each device and pair it. Keep the
-CA and host key, and don't run the installer again.
-
-```sh
-sudo install -o root -g root -m 0755 scripts/ssh/pc-remote-grant /usr/local/libexec/
-sudo install -o root -g root -m 0644 scripts/ssh/com.pcremote.pair-device.policy /usr/share/polkit-1/actions/
-sudo install -o root -g root -m 0644 scripts/ssh/sshd_config /etc/pc-remote/
-sudo install -d -m 0755 /run/sshd
-sudo /usr/sbin/sshd -t -f /etc/pc-remote/sshd_config
-(cd src/daemon && cargo build --release --locked --target-dir target/ssh-stage)
-systemctl --user restart pc-remote.service
-```
-
-Then revoke the old keys, all with `permitopen="127.0.0.1:8771"`, and delete
-`services.json`.
-
 ## Build and deploy
 
-From the repository root, preserve the existing CA on upgrades:
+From the repository root:
 
 ```sh
 dir="$HOME/.local/share/pc-remote"

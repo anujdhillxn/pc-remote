@@ -25,7 +25,7 @@ pub struct AppState {
 }
 
 async fn discover(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(json!({ "service": "pc-remote", "name": state.hostname, "transport": "ssh-v2" }))
+    Json(json!({ "service": "pc-remote", "name": state.hostname }))
 }
 
 async fn pair(
@@ -166,7 +166,7 @@ mod tests {
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            json!({"name":"test","transport":"ssh-v2","service":"pc-remote"})
+            json!({"name":"test","service":"pc-remote"})
         );
     }
 
