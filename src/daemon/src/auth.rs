@@ -1,13 +1,6 @@
-//! Enrollment is pinned HTTPS. The root-owned OpenSSH file is also the source of
-//! truth for proxy grants. Forwarded connections are NOT trusted just for being local.
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
-use ring::{
-    digest::{SHA256, digest},
-    rand::{SecureRandom, SystemRandom},
-};
+//! Pairing gives a device's SSH key a list of loopback ports. OpenSSH enforces it.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -15,32 +8,25 @@ use std::{
 };
 use tokio::{process::Command, sync::Mutex};
 
-const KEYS: &str = "/etc/pc-remote/authorized_keys";
 const HELPER: &str = "/usr/local/libexec/pc-remote-grant";
 
 // ssh-rsa, exponent 65537, positive 2048-bit modulus with its leading zero.
 const RSA_PREFIX: &[u8] = b"\0\0\0\x07ssh-rsa\0\0\0\x03\x01\0\x01\0\0\x01\x01\0";
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Enrollment {
     pub name: String,
-    pub scope: String,
+    pub ports: Vec<u16>,
     pub key: String,
     pub nonce: String,
 }
 
-fn access(scope: &str) -> Option<&'static str> {
-    match scope {
-        "igbot" => Some("igbot API (including account actions)"),
-        "saambha" => Some("Saambha (desktop commands)"),
-        "air-mouse" => Some("Air Mouse (pointer and buttons)"),
-        _ => None,
-    }
-}
-
 impl Enrollment {
     pub fn valid(&self) -> bool {
-        access(&self.scope).is_some()
+        (1..=16).contains(&self.ports.len())
+            && self.ports[0] >= 1024
+            && self.ports.is_sorted_by(|a, b| a < b)
             && self.key.len() == 372
             && STANDARD.decode(&self.key).is_ok_and(|b| {
                 b.len() == 279
@@ -58,20 +44,28 @@ impl Enrollment {
                 .all(|b| b.is_ascii_alphanumeric() || b" _-().".contains(&b))
     }
 
+    fn ports(&self, separator: &str) -> String {
+        let ports: Vec<_> = self.ports.iter().map(u16::to_string).collect();
+        ports.join(separator)
+    }
+
     fn code(&self) -> String {
-        let message = format!("pc-remote-v1:{}:{}:{}", self.scope, self.key, self.nonce);
+        let message = format!(
+            "pc-remote-v2:{}:{}:{}",
+            self.ports(","),
+            self.key,
+            self.nonce
+        );
         let hash = digest(&SHA256, message.as_bytes());
         let number = u32::from_be_bytes(hash.as_ref()[..4].try_into().unwrap());
         format!("{:06}", number % 1_000_000)
     }
 
-    async fn approve(&self, ip: &str, token_hash: &str) -> bool {
-        let Some(access) = access(&self.scope) else {
-            return false;
-        };
+    async fn approve(&self, ip: &str) -> bool {
         let message = format!(
-            "{} ({ip}) requests:\n{access}\n\nCode: {}\n\nOnly allow if the code matches your device. Administrator authentication follows.",
+            "{} ({ip}) wants to use these ports on this computer: {}\n\nCode: {}\n\nIt gets full access to them, in place of any it had. Check the code on the device before allowing.",
             self.name,
+            self.ports(", "),
             self.code()
         );
         let mut prompt = Command::new("/usr/bin/zenity");
@@ -93,9 +87,9 @@ impl Enrollment {
         grant.args([
             "--disable-internal-agent",
             HELPER,
-            &self.scope,
+            &self.ports(","),
             &self.key,
-            token_hash,
+            self.name.trim(),
         ]);
         success(grant, 60).await
     }
@@ -104,52 +98,6 @@ impl Enrollment {
 async fn success(mut command: Command, seconds: u64) -> bool {
     matches!(tokio::time::timeout(Duration::from_secs(seconds),
         command.kill_on_drop(true).status()).await, Ok(Ok(s)) if s.success())
-}
-
-fn hash(token: &str) -> String {
-    URL_SAFE_NO_PAD.encode(digest(&SHA256, token.as_bytes()).as_ref())
-}
-
-fn permits(keys: &str, token: &str, path: &str) -> bool {
-    if token.len() != 43 {
-        return false;
-    }
-    let expected = hash(token);
-    keys.lines()
-        .filter(|line| line.starts_with("restrict,"))
-        .any(|line| {
-            let Some(("pc-remote", rest)) = line
-                .split_ascii_whitespace()
-                .last()
-                .and_then(|v| v.split_once(':'))
-            else {
-                return false;
-            };
-            let Some((scope, actual)) = rest.split_once(':') else {
-                return false;
-            };
-            if actual != expected {
-                return false;
-            }
-            access(scope).is_some()
-                && (path == "/status"
-                    || path
-                        .strip_prefix("/proxy/")
-                        .and_then(|p| p.split('/').next())
-                        == Some(scope))
-        })
-}
-
-pub async fn authorized(header: Option<&str>, path: &str) -> bool {
-    let Some((scheme, token)) = header.and_then(|h| h.split_once(' ')) else {
-        return false;
-    };
-    if !scheme.eq_ignore_ascii_case("Bearer") {
-        return false;
-    }
-    tokio::fs::read_to_string(KEYS)
-        .await
-        .is_ok_and(|keys| permits(&keys, token, path))
 }
 
 #[derive(Debug, PartialEq)]
@@ -164,21 +112,16 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    pub async fn request(&self, ip: &str, body: &Enrollment) -> Result<String, Refused> {
+    pub async fn request(&self, ip: &str, body: &Enrollment) -> Result<(), Refused> {
         let mut denied = self.cooldown.try_lock().map_err(|_| Refused::Busy)?;
         denied.retain(|_, until| *until > Instant::now());
         if denied.contains_key(ip) || !body.valid() {
             return Err(Refused::Denied);
         }
-        let mut bytes = [0; 32];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| Refused::Denied)?;
-        let token = URL_SAFE_NO_PAD.encode(bytes);
         denied.insert(ip.to_owned(), Instant::now() + Duration::from_secs(300));
-        if body.approve(ip, &hash(&token)).await {
+        if body.approve(ip).await {
             denied.remove(ip);
-            Ok(token)
+            Ok(())
         } else {
             Err(Refused::Denied)
         }
@@ -186,66 +129,46 @@ impl Pairing {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    #[test]
-    fn scoped_routes_require_current_grants() {
-        let token = "A".repeat(43);
-        let record = |scope| {
-            format!(
-                "restrict,port-forwarding ssh-rsa ... pc-remote:{scope}:{}",
-                hash(&token)
-            )
-        };
-        let igbot = record("igbot");
-        for (scope, path) in [
-            ("igbot", "/proxy/igbot/accounts"),
-            ("air-mouse", "/proxy/air-mouse/mouse"),
-            ("saambha", "/proxy/saambha/commands"),
-        ] {
-            let grant = record(scope);
-            assert!(permits(&grant, &token, "/status"));
-            assert!(permits(&grant, &token, path));
-            assert!(!permits(&grant, &token, "/mouse"));
-            assert!(!permits(&grant, &token, &format!("/proxy/{scope}x")));
-            for other in ["control", "igbot", "air-mouse", "saambha"] {
-                assert_eq!(permits(&record(other), &token, path), scope == other);
-            }
-        }
-        assert!(permits(&igbot, &token, "/proxy/igbot/monitor/demo"));
-        assert!(!permits(&record("control"), &token, "/status"));
-        for keys in ["", &record("other"), &format!("# {igbot}")] {
-            assert!(!permits(keys, &token, "/status"));
-        }
-        assert!(!permits(&igbot, &"B".repeat(43), "/status"));
-        assert!(!permits(&igbot, "", "/status"));
+    /// A well-formed public key.
+    pub fn key() -> String {
+        let mut key = vec![0u8; 279];
+        key[..RSA_PREFIX.len()].copy_from_slice(RSA_PREFIX);
+        key[RSA_PREFIX.len()] = 128;
+        key[278] = 1;
+        STANDARD.encode(key)
     }
 
     #[test]
     fn enrollment_validates_inputs_and_binds_code() {
         let mut e = Enrollment {
             name: "Phone".into(),
-            scope: "igbot".into(),
+            ports: vec![5000, 12345],
             key: "public".into(),
             nonce: "1".repeat(32),
         };
-        assert_eq!(e.code(), "750821");
+        assert_eq!(e.code(), "389226");
         assert!(!e.valid());
-        let mut key = vec![0u8; 279];
-        key[..RSA_PREFIX.len()].copy_from_slice(RSA_PREFIX);
-        key[RSA_PREFIX.len()] = 128;
-        key[278] = 1;
-        e.key = STANDARD.encode(key);
+        e.key = key();
         assert!(e.valid());
         let code = e.code();
-        e.scope = "air-mouse".into();
+        e.ports = vec![5000, 12346];
         assert!(e.valid());
         assert_ne!(e.code(), code);
         e.name = "Fake\nAllow".into();
         assert!(!e.valid());
         e.name = "Watch".into();
-        e.scope = "all".into();
-        assert!(!e.valid());
+        for ports in [
+            vec![],
+            vec![1023],
+            vec![5000, 5000],
+            vec![5001, 5000],
+            (5000..5017).collect(),
+        ] {
+            e.ports = ports;
+            assert!(!e.valid());
+        }
     }
 }

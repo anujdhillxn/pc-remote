@@ -1,4 +1,4 @@
-package com.pcremote.core
+package com.pcremote
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties

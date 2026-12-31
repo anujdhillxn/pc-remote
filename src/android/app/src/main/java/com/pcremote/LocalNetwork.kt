@@ -1,4 +1,4 @@
-package com.pcremote.core
+package com.pcremote
 
 import android.net.ConnectivityManager
 import android.net.Network

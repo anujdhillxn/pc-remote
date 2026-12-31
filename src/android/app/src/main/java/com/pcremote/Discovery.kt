@@ -1,5 +1,5 @@
 @file:Suppress("DEPRECATION") // Callbacks available on Android 8 and later.
-package com.pcremote.core
+package com.pcremote
 
 import android.content.Context
 import android.net.nsd.NsdManager

@@ -1,4 +1,4 @@
-package com.pcremote.core
+package com.pcremote
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -1,55 +1,77 @@
 # PC Remote
 
-PC Remote owns discovery, pairing, permissions, SSH and the HTTP/WebSocket
-gateway. It does not implement desktop commands or inject pointer events.
-The only Android module here is the library in `src/android/core`.
-The clients in `igbot/android`, `air-mouse/src/android` and `saambha/src/android`
-use Gradle composite builds, not copied sources or a published AAR:
-`implementation("com.pcremote:core:local")` resolves to this build's `:core`.
-The app chooses a service with `PcRemote.forService(context, service)`.
-Each app packages the public discovery CA from `PC_REMOTE_CA_FILE` or
-`~/.local/share/pc-remote/ca.pem`; never bundle a private key.
+PC Remote gives apps on your phone or watch SSH access to services on your
+desktop's loopback. It finds the desktop on Wi-Fi and pairs each **device** once,
+for a list of ports. What runs on a port, its protocol and its own access checks
+belong to the app that uses it.
 
-## Connection and permissions
+| Part | What it does |
+| --- | --- |
+| `src/daemon` | Answers discovery and pairing requests on the desktop |
+| `scripts/ssh` | The SSH endpoint, and the root helper that records approved devices |
+| `src/android/app` | The PC Remote app: holds the device's key and decides which app gets which port |
+| `src/android/core` | The library other apps use to ask it for a connection |
 
-1. The app tries its saved address, then Avahi (`_pc-remote._tcp`), then the local
-   IPv4 subnet. Only a server trusted by the CA bundled in the APK can answer
-   discovery and enroll devices (HTTPS port 8770). Keep the CA private key private.
-2. On first use each app generates an Android Keystore key. Compare the six digits
-   on **both** screens and the requested access. Deny unexpected requests. Clicking
-   Allow opens the desktop's Polkit administrator prompt. Neither the daemon nor
-   the phone collects the administrator password. A denied request has a five-minute
-   cooldown for that IP.
-3. A root-owned helper writes a restricted public key and a hash of a random
-   scoped token to `/etc/pc-remote/authorized_keys`. Re-enrolling a key replaces
-   its grant, including when changing scope, and requires fresh approval.
-   The apps have separate identities even on the same phone.
-4. The app pins the SSH host key received during enrollment. Subsequent requests use
-   public-key SSH to the dedicated `pc-remote` account on Wi-Fi port 2222.
-   Only direct forwarding to the daemon's loopback endpoint `127.0.0.1:8771`
-   is allowed. There is no phone listening port, shell or SFTP. Each HTTP request
-   and WebSocket handshake also needs the current token. No automatic downgrade.
+## Using it from an app
 
-| Client | Grant | Routes besides /status |
-| --- | --- | --- |
-| igbot | igbot | /proxy/igbot (including account actions, review, media and live view) |
-| Saambha phone / watch | saambha | /proxy/saambha |
-| Air Mouse phone / watch | air-mouse | /proxy/air-mouse |
+Include `src/android` as a Gradle composite build and depend on
+`com.pcremote:core:local`. Declare the port in the app's manifest:
 
-## Migrating from combined control
+```xml
+<meta-data android:name="com.pcremote.PORT" android:value="12345" />
+```
 
-Upgrade the daemon, grant helper and clients together. The split gateway does
-not accept the combined `control` permission. Schedule downtime; do not run the
-fresh SSH installer again. Keep the existing CA and host keys. Back up the
-installed binaries and configuration, build PC Remote, Air Mouse and Saambha, install
-the Air Mouse user service (see that repo), and add its mapping below.
-Update the root-owned helper with
-`sudo install -o root -g root -m 0755 scripts/ssh/pc-remote-grant /usr/local/libexec/pc-remote-grant`.
-Switch to the new daemon and restart the user service. Install the two
-Saambha app updates and the separate Air Mouse APKs. Pair each on both
-devices, matching service and code before approving. Re-pairing Saambha with
-its existing key replaces its old grant. Revoke any leftover legacy SSH keys.
-The igbot grant and the Saambha desktop app need no changes.
+```kotlin
+val session = PcRemote.forPort(context, 12345).session
+session.connect { code -> show(code) }           // finds the desktop, pairs if needed
+session.withTunnel { sockets -> /* a SocketFactory, e.g. for OkHttp */ }
+val tunnel = session.openTunnel()                // for a connection that lasts
+```
+
+Connect to `127.0.0.1:12345` through those sockets, and give OkHttp an empty
+connection pool.
+
+## Connection and access
+
+1. The PC Remote app tries the desktop's last address, then Avahi
+   (`_pc-remote._tcp`), then the local IPv4 subnet. Only a desktop trusted by the CA
+   bundled in the APK can answer (HTTPS port 8770). Keep the CA private key private.
+2. The app generates an Android Keystore key for the device and asks for the ports of
+   every installed app that needs one. Compare the six digits on **both** screens, and
+   the ports. Clicking Allow opens the desktop's Polkit administrator prompt. Neither
+   the daemon nor the phone collects the administrator password. A denied request has a
+   five-minute cooldown for that IP. The desktop refuses to pair on a network that isn't
+   in its list (see below); paired devices connect on any network they share with it.
+3. A root-owned helper writes the key, its ports and the device's name to
+   `/etc/pc-remote/authorized_keys`. Pairing again replaces the device's ports, and
+   needs fresh approval. So does an app installed later with a new port.
+4. The app pins the SSH host key it got while pairing and reconnects with SSH alone, to
+   the dedicated `pc-remote` account on Wi-Fi port 2222. There is no shell or SFTP.
+
+The desktop only knows devices: OpenSSH enforces each one's ports. The PC Remote app
+decides within the device. It serves only apps signed with its own key, which Android
+vouches for, gives each the port it declares, and can turn any of them off. The name a
+device gives while pairing isn't verified, so approve only a request you just started.
+
+## Upgrading from the gateway
+
+Earlier versions relayed HTTP through the daemon (`services.json`, bearer tokens,
+port 8771) and paired each app. The two don't mix: upgrade the daemon, the files below
+and every app together, install the PC Remote app on each device and pair it. Keep the
+CA and host key, and don't run the installer again.
+
+```sh
+sudo install -o root -g root -m 0755 scripts/ssh/pc-remote-grant /usr/local/libexec/
+sudo install -o root -g root -m 0644 scripts/ssh/com.pcremote.pair-device.policy /usr/share/polkit-1/actions/
+sudo install -o root -g root -m 0644 scripts/ssh/sshd_config /etc/pc-remote/
+sudo install -d -m 0755 /run/sshd
+sudo /usr/sbin/sshd -t -f /etc/pc-remote/sshd_config
+(cd src/daemon && cargo build --release --locked --target-dir target/ssh-stage)
+systemctl --user restart pc-remote.service
+```
+
+Then revoke the old keys, all with `permitopen="127.0.0.1:8771"`, and delete
+`services.json`.
 
 ## Build and deploy
 
@@ -59,24 +81,10 @@ From the repository root, preserve the existing CA on upgrades:
 dir="$HOME/.local/share/pc-remote"
 mkdir -p "$dir"
 ./scripts/gen_certs.sh "$dir"
-# Configure services.json as below. Build separately from the running binary.
+# Build separately from the running binary.
 (cd src/daemon && cargo build --release --locked --target-dir target/ssh-stage)
-(cd src/android && ./gradlew testDebugUnitTest assembleDebug)
+(cd src/android && ./gradlew testMobileDebugUnitTest :core:testDebugUnitTest assembleDebug)
 ```
-
-Example `~/.local/share/pc-remote/services.json` (keep upstreams bound to loopback):
-
-```json
-{
-  "air-mouse": "unix-ws:air-mouse/desktop.sock",
-  "saambha": "https://127.0.0.1:8765",
-  "igbot": "http://127.0.0.1:5000"
-}
-```
-
-A `unix-ws:` upstream is a WebSocket service under the user's
-`$XDG_RUNTIME_DIR`. Use a private runtime directory. Only configure trusted
-local services. Omit mappings for uninstalled services.
 
 **Review before running**: `scripts/ssh/install.sh` is for a fresh Pop!_OS/Ubuntu
 machine without an SSH server. It needs Avahi, zenity, pkexec and an active desktop
@@ -97,17 +105,24 @@ systemctl --user enable pc-remote.service
 systemctl --user restart pc-remote.service
 ```
 
-Build and install each app from its own repository (see the client paths above).
-Launch each app on the same Wi-Fi to pair it.
-Test the mouse, voice commands, inbox, and live view before removing old builds.
+The build puts the public CA from `~/.local/share/pc-remote/ca.pem`, or
+`PC_REMOTE_CA_FILE`, in the PC Remote app. Install it from
+`src/android/app/build/outputs/apk/{mobile,wear}/debug/`, then the apps that use it,
+signed with the same key. Allow your Wi-Fi (see below), open PC Remote on it and tap Pair.
+
+## Networks to pair on
+
+`pc-remote allow "<Wi-Fi name>"` lets new devices pair on a network saved in
+NetworkManager. The list starts empty. It's `~/.local/share/pc-remote/networks`; delete a
+line to take one off. It goes by the saved connection, password included, so another
+network with the same name doesn't count.
 
 ## Revocation and tests
 
 List fingerprints with `ssh-keygen -lf /etc/pc-remote/authorized_keys`. To revoke
 one, use `pkexec /usr/local/libexec/pc-remote-grant revoke SHA256:…` with its full
-fingerprint. Restart the user daemon to also close already-open WebSockets
-(`systemctl --user restart pc-remote.service`). To stop remote SSH access entirely,
-disable the socket and stop active connections:
+fingerprint. Connections already open stay open until
+`sudo systemctl stop 'pc-remote-ssh@*.service'`. To stop remote SSH access entirely:
 
 ```sh
 sudo systemctl disable --now pc-remote-ssh.socket
@@ -115,7 +130,7 @@ sudo systemctl stop 'pc-remote-ssh@*.service'
 ```
 
 Run `cargo test --locked` under `src/daemon`, `python3 scripts/ssh/test_grant.py`
-from the root, and `./gradlew testDebugUnitTest` under `src/android`.
+from the root, and `./gradlew testMobileDebugUnitTest :core:testDebugUnitTest` under `src/android`.
 For the SSH integration test set `PC_TEST_PYTHON` to a Python interpreter with
 `asyncssh` installed; it runs a synthetic loopback-only SSH server, not the
 desktop or actual phone. Without it the integration test is skipped.

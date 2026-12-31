@@ -1,5 +1,5 @@
 [Unit]
-Description=pc-remote LAN daemon for phone and watch desktop control
+Description=PC Remote Wi-Fi discovery and SSH pairing
 After=network-online.target
 
 [Service]

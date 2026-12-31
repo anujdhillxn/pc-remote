@@ -14,7 +14,7 @@ if [[ -e /usr/sbin/sshd || -e /etc/pc-remote || -e /etc/avahi/services/pc-remote
     echo 'Existing SSH or PC Remote setup. Review the configuration manually.' >&2
     exit 1
 fi
-[[ -z $(ss -Hltn 'sport = :2222 or sport = :8771') ]] || { echo 'Port 2222 or 8771 is busy.' >&2; exit 1; }
+[[ -z $(ss -Hltn 'sport = :2222 or sport = :8770') ]] || { echo 'Port 2222 or 8770 is busy.' >&2; exit 1; }
 echo 'Installing a separate Wi-Fi-only SSH endpoint. The distro login SSH units will be masked.'
 sudo systemctl mask ssh.socket ssh.service
 sudo apt-get install --no-install-recommends openssh-server

@@ -1,25 +1,23 @@
-package com.pcremote.core
+package com.pcremote
 
 import android.net.Network
 import org.json.JSONObject
 
 /** One request as the fake server saw it. */
-data class Request(val method: String, val url: String, val body: JSONObject?, val token: String?)
+data class Request(val method: String, val url: String, val body: JSONObject?)
 
 /** An HttpClient answered by [handler], recording every request. */
 class FakeHttp(var handler: (Request) -> HttpResponse) : HttpClient {
     val requests = mutableListOf<Request>()
 
     override fun request(
-        network: Network?, method: String, url: String, body: JSONObject?, token: String?,
+        network: Network?, method: String, url: String, body: JSONObject?,
         connectTimeoutMs: Int, readTimeoutMs: Int,
     ): HttpResponse {
-        val request = Request(method, url, body, token)
+        val request = Request(method, url, body)
         requests += request
         return handler(request)
     }
-
-    fun paths() = requests.map { "${it.method} ${it.url}" }
 }
 
 fun response(code: Int, vararg fields: Pair<String, Any>) =
@@ -54,36 +52,21 @@ class FakeLocalNetwork(var hosts: List<String>? = listOf("192.168.0.11", "192.16
     }
 }
 
-class MemoryPairingStore(override var server: Server? = null, override var token: String? = null) : PairingStore {
-    override var hostKey: String? = null
-    override fun save(server: Server, token: String, hostKey: String) {
-        this.hostKey = hostKey
-        this.server = server
-        this.token = token
-    }
+class MemoryPairingStore(override var pairing: Pairing? = null) : PairingStore
 
-    override fun clearToken() {
-        token = null
-    }
-}
+/** A desktop that lets this device's key in while [allowed], recording each server and host key tried. */
+class FakeTunnels(var allowed: Boolean) : Tunnels {
+    val opened = mutableListOf<Pair<Server, String>>()
+    var failure: Exception? = null
+    var connected = true
 
-/** WebSockets that record what's sent; [close] stands in for the server or network ending one. */
-class FakeWebSockets : WebSocketClient {
-    inner class Socket(val url: String, val token: String?, val onClosed: (String) -> Unit) : WebSocketConnection {
-        val sent = mutableListOf<String>()
-        var closed = false
-
-        override fun send(text: String) {
-            sent += text
-        }
-
-        override fun close() {
-            closed = true
+    override fun to(network: Network?, server: Server, hostKey: String): Desktop {
+        opened += server to hostKey
+        failure?.let { throw it }
+        if (!allowed) throw PairingNeeded()
+        return object : Desktop {
+            override val connected get() = this@FakeTunnels.connected
+            override fun open(port: Int): Channel = throw UnsupportedOperationException()
         }
     }
-
-    val opened = mutableListOf<Socket>()
-
-    override fun open(network: Network?, url: String, token: String?, onClosed: (String) -> Unit) =
-        Socket(url, token, onClosed).also { opened += it }
 }

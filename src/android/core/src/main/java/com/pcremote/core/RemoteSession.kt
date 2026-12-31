@@ -1,59 +1,42 @@
 package com.pcremote.core
 
-import org.json.JSONObject
-import java.io.IOException
+import javax.net.SocketFactory
 
-/** Blocking operations. Only a foreground connection can ask to pair. */
-class RemoteSession internal constructor(
-    private val connections: ConnectionManager,
-    private val localNetwork: LocalNetwork,
-    private val webSockets: WebSocketClient,
-    private val settings: Settings,
-) {
-    private val store get() = connections.store
-    val serverName: String? get() = store.server?.name
+internal fun interface Connector {
+    /** Finds the desktop, pairing first if needed and [mayPair]. [onStatus] can be called from any thread. */
+    fun open(mayPair: Boolean, onStatus: (String) -> Unit): Tunnel
+}
 
-    fun connect(onAwaitingApproval: (String) -> Unit = {}): String =
-        localNetwork.acquire().use { connections.connect(it, approve = onAwaitingApproval).name }
+/**
+ * A way to the approved port of [desktop]. [sockets] makes unconnected sockets that only connect to
+ * 127.0.0.1 and that port, as seen from the desktop. They ignore SO_TIMEOUT, which OkHttp needs to
+ * check a pooled connection: give it an empty pool. Closing the tunnel closes its connections.
+ */
+class Tunnel internal constructor(
+    val desktop: String, val sockets: SocketFactory, private val onClose: () -> Unit,
+) : AutoCloseable {
+    override fun close() = onClose()
+}
 
-    private fun endpoint(server: Server, path: String): String {
-        require(path.startsWith("/"))
-        return "${server.url}/proxy/${connections.scope}$path"
-    }
+/** Blocking operations, not for the main thread. */
+class RemoteSession internal constructor(private val connector: Connector) {
+    /** The desktop last connected to by this session. */
+    @Volatile var serverName: String? = null
+        private set
 
-    fun post(path: String, body: JSONObject, timeoutMs: Int, onStatus: (String) -> Unit = {}): JSONObject =
-        localNetwork.acquire().use { lease ->
-            fun send(): HttpResponse {
-                val server = connections.connect(lease, onStatus, approve = onStatus)
-                return connections.gateway.request(
-                    lease.network, "POST", endpoint(server, path), body, store.token,
-                    settings.connectTimeoutMs, timeoutMs,
-                )
-            }
-            var res = send()
-            if (res.code == HttpResponse.UNAUTHORIZED) {
-                store.clearToken()
-                res = send()
-            }
-            if (!res.ok) throw IOException(res.detail)
-            res.json
-        }
+    /** Finds the desktop, and pairs with it if needed, showing the code through [onAwaitingApproval]. */
+    fun connect(onAwaitingApproval: (String) -> Unit = {}): String = open(onAwaitingApproval).use { it.desktop }
 
-    /** Call after connect. The socket owns the Wi-Fi lease until close. */
-    fun openSocket(path: String, onClosed: (String) -> Unit): WebSocketConnection {
-        val lease = localNetwork.acquire()
-        try {
-            val server = connections.connect(lease, approve = null)
-            val url = endpoint(server, path).replaceFirst("https://", "wss://")
-            val socket = webSockets.open(lease.network, url, store.token, onClosed)
-            return object : WebSocketConnection by socket {
-                override fun close() {
-                    try { socket.close() } finally { lease.close() }
-                }
-            }
-        } catch (e: Exception) {
-            lease.close()
-            throw e
-        }
-    }
+    /**
+     * Runs [block] once with sockets to the desktop port, finding and pairing with the desktop first if
+     * needed. Without [onStatus] it never asks to pair, for work in the background.
+     */
+    fun <T> withTunnel(onStatus: ((String) -> Unit)? = {}, block: (SocketFactory) -> T): T =
+        open(onStatus).use { block(it.sockets) }
+
+    /** For a connection that lasts. Call after [connect]: it never asks to pair. Close it when done. */
+    fun openTunnel(): Tunnel = open(null)
+
+    private fun open(onStatus: ((String) -> Unit)?): Tunnel =
+        connector.open(onStatus != null, onStatus ?: {}).also { serverName = it.desktop }
 }

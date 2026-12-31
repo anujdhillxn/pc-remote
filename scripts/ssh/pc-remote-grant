@@ -10,19 +10,23 @@ import sys
 import tempfile
 
 DIRECTORY = Path('/etc/pc-remote')
-OPTIONS = 'restrict,port-forwarding,permitopen="127.0.0.1:8771",command="/bin/false"'
 PREFIX = bytes.fromhex('00000007 7373682d727361 00000003 010001 00000101 00')
 
 
-def record(scope, key, digest):
-    if scope not in ('igbot', 'air-mouse', 'saambha') or not re.fullmatch(r'[A-Za-z0-9_-]{43}', digest):
-        raise ValueError('invalid grant')
+def record(ports, key, name):
+    if not re.fullmatch(r'[1-9][0-9]{3,4}(,[1-9][0-9]{3,4}){0,15}', ports):
+        raise ValueError('invalid loopback ports')
+    if not all(1024 <= int(port) <= 65535 for port in ports.split(',')):
+        raise ValueError('invalid loopback port')
+    if not re.fullmatch(r'[A-Za-z0-9_().-][A-Za-z0-9 _().-]{0,79}', name):
+        raise ValueError('invalid device name')
     if not re.fullmatch(r'[A-Za-z0-9+/]{372}', key):
         raise ValueError('invalid key')
     blob = base64.b64decode(key, validate=True)
     if not blob.startswith(PREFIX) or blob[len(PREFIX)] < 128 or not blob[-1] & 1:
         raise ValueError('expected a 2048-bit RSA key with exponent 65537')
-    return f'{OPTIONS} ssh-rsa {key} pc-remote:{scope}:{digest}'
+    allowed = ','.join(f'permitopen="127.0.0.1:{port}"' for port in ports.split(','))
+    return f'restrict,port-forwarding,{allowed},command="/bin/false" ssh-rsa {key} {name}'
 
 
 def fingerprint(line):
@@ -45,7 +49,7 @@ def update(directory, args):
                 raise ValueError('unknown fingerprint')
             lines = kept
         else:
-            raise ValueError('expected scope, SSH public key and token hash, or revoke SHA256:…')
+            raise ValueError('expected ports, SSH public key and device name, or revoke SHA256:…')
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
             for line in lines:
                 tmp.write((line + '\n').encode('ascii'))

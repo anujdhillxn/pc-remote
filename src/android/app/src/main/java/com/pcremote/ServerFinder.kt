@@ -1,4 +1,4 @@
-package com.pcremote.core
+package com.pcremote
 
 import android.net.Network
 import java.net.InetSocketAddress
@@ -33,7 +33,7 @@ class ServerFinder(
             val url = "https://$host:${settings.port}"
             val res = http.request(network, "GET", "$url/discover",
                 connectTimeoutMs = settings.discoverConnectTimeoutMs, readTimeoutMs = settings.discoverReadTimeoutMs)
-            if (res.ok && res.json.optString("service") == "pc-remote" && res.json.optString("transport") == "ssh-v1") {
+            if (res.ok && res.json.optString("service") == "pc-remote" && res.json.optString("transport") == "ssh-v2") {
                 Server(url, res.json.optString("name").ifEmpty { host })
             } else null
         } catch (e: Exception) {

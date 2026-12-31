@@ -1,4 +1,4 @@
-package com.pcremote.core
+package com.pcremote
 
 import android.content.Context
 import android.net.Network
@@ -17,10 +17,6 @@ import javax.net.ssl.X509TrustManager
 class HttpResponse(val code: Int, val json: JSONObject) {
     val ok get() = code in 200..299
     val detail: String get() = json.optString("detail").ifEmpty { "Server error $code" }
-
-    companion object {
-        const val UNAUTHORIZED = 401
-    }
 }
 
 interface HttpClient {
@@ -30,7 +26,6 @@ interface HttpClient {
         method: String,
         url: String,
         body: JSONObject? = null,
-        token: String? = null,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
     ): HttpResponse
@@ -65,7 +60,7 @@ class PinnedTls(ca: Certificate) {
     }
 }
 
-/** Discovery and enrollment only. No service credentials over the LAN endpoint. */
+/** Discovery and pairing only. */
 class PinnedHttpClient(private val tls: PinnedTls) : HttpClient {
 
     override fun request(
@@ -73,7 +68,6 @@ class PinnedHttpClient(private val tls: PinnedTls) : HttpClient {
         method: String,
         url: String,
         body: JSONObject?,
-        token: String?,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
     ): HttpResponse {
@@ -85,7 +79,6 @@ class PinnedHttpClient(private val tls: PinnedTls) : HttpClient {
         conn.requestMethod = method
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
-        require(token == null) { "Authenticated operations require SSH" }
         try {
             if (body != null) {
                 conn.doOutput = true
